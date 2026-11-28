@@ -52,6 +52,14 @@ pub(crate) const DAEMON_EVENT_QUEUE_CAPACITY: usize = 64;
 pub(crate) const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 pub(crate) const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const FONT_RESIZE_COMMIT_DELAY: Duration = Duration::from_millis(120);
+
+#[derive(Clone, Copy)]
+pub(crate) struct PendingFontResize {
+    pub(crate) pane_id: PaneId,
+    pub(crate) custom_cell: Option<(f32, f32)>,
+    pub(crate) due: Instant,
+}
 
 pub(crate) struct TentApp {
     pub(crate) proxy: AppProxy,
@@ -104,6 +112,8 @@ pub(crate) struct TentApp {
     pub(crate) daemon_version_mismatch: bool,
     pub(crate) daemon_upgrade_confirm_until: Option<Instant>,
     pub(crate) version_copied_until: Option<Instant>,
+    /// フォントサイズ変更のデバウンス確定待ち
+    pub(crate) pending_font_resize: Option<PendingFontResize>,
     pub(crate) status_timer: StatusTimerState,
 }
 
@@ -160,6 +170,7 @@ impl TentApp {
             daemon_version_mismatch: false,
             daemon_upgrade_confirm_until: None,
             version_copied_until: None,
+            pending_font_resize: None,
             status_timer: StatusTimerState::default(),
         }
     }
@@ -236,6 +247,9 @@ impl TentApp {
             .as_ref()
             .map(|w| w.scale_factor() as f32)
             .unwrap_or(1.0);
+        if self.pending_font_resize.is_some_and(|p| p.pane_id != pid) {
+            self.commit_pending_font_resize();
+        }
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -244,14 +258,31 @@ impl TentApp {
             None => config::AppConfig::current().font_size,
         };
         if let Some(custom_cell) = renderer.set_pane_font_size_pt(pid, next_pt, scale) {
-            if let Some(ws) = self.workspace.as_mut() {
-                ws.resize_single_pane(pid, custom_cell);
-            }
+            // 連続押下中は GPU スケールで即座に見た目だけ追従させ、
+            // 重い VT リフロー・PTY SIGWINCH・グリフ再ラスタライズは 120ms 後に 1 回だけ確定する
+            self.pending_font_resize = Some(PendingFontResize {
+                pane_id: pid,
+                custom_cell,
+                due: Instant::now() + FONT_RESIZE_COMMIT_DELAY,
+            });
             if self.selection.as_ref().is_some_and(|s| s.pane_id == pid) {
                 self.selection = None;
             }
             self.request_redraw_now();
         }
+    }
+
+    pub(crate) fn commit_pending_font_resize(&mut self) -> bool {
+        let Some(pending) = self.pending_font_resize.take() else {
+            return false;
+        };
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.commit_pane_font_size(pending.pane_id);
+        }
+        if let Some(ws) = self.workspace.as_mut() {
+            ws.resize_single_pane(pending.pane_id, pending.custom_cell);
+        }
+        true
     }
 
     /// 現在のアクティブスロットのブラウザ表示・位置・破棄を WKWebView へ同期する
@@ -443,6 +474,9 @@ impl TentApp {
         }
         if let Some(due) = self.search_resync_due_at() {
             wake_at = wake_at.min(due.max(now));
+        }
+        if let Some(pending) = self.pending_font_resize {
+            wake_at = wake_at.min(pending.due.max(now));
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
     }

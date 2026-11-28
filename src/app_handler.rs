@@ -307,6 +307,13 @@ impl ApplicationHandler for TentApp {
             self.was_any_outputting = now_outputting;
         }
 
+        if let Some(pending) = self.pending_font_resize
+            && now >= pending.due
+            && self.commit_pending_font_resize()
+        {
+            need_redraw = true;
+        }
+
         if self.search_resync_due_at().is_some_and(|due| now >= due) {
             need_redraw = true;
         }

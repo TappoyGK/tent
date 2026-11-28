@@ -54,7 +54,10 @@ struct CachedMainSpan {
 struct CachedPaneVisual {
     generation: u64,
     width_px: u32,
+    /// `row_spans` が実際にシェイプされた物理フォントサイズ（px）
     font_size_px: f32,
+    /// ズーム操作中の目標物理フォントサイズ（px）。`font_size_px` と異なるときは GPU スケールで即時描画する
+    target_font_size_px: f32,
     cell_w: f32,
     cell_h: f32,
     snapshot: MainScreenSnapshot,
@@ -581,8 +584,9 @@ impl Renderer {
         (self.cell_w, self.cell_h)
     }
 
-    /// 指定ペインの論理フォントサイズ（pt）を変更し、そのペインのキャッシュだけを破棄する。
-    /// 変化がなければ `None`、変化した場合は `Some(custom_cell_size)`（既定に戻った場合は `Some(None)`）を返す。
+    /// 指定ペインの論理フォントサイズ（pt）を更新する。
+    /// 連続キー押下中の引っかかりを防ぐため、ここでは `pane_cache` を即座に破棄せず
+    /// GPU スケール描画で即座にサイズ反映し、デバウンス確定時に `commit_pane_font_size` で再シェイプする。
     pub fn set_pane_font_size_pt(
         &mut self,
         pane_id: PaneId,
@@ -601,9 +605,20 @@ impl Renderer {
             let px = (next_pt * scale_factor).round().max(8.0);
             Some(self.measure_cell_cached(px))
         };
-        self.pane_cache.remove(&pane_id);
+        if let Some(cached) = self.pane_cache.get_mut(&pane_id) {
+            let (cw, ch) = custom.unwrap_or((self.cell_w, self.cell_h));
+            cached.target_font_size_px = (next_pt * scale_factor).round().max(8.0);
+            cached.cell_w = cw;
+            cached.cell_h = ch;
+        }
         self.cached_ime_preedit.clear();
         Some(custom)
+    }
+
+    /// デバウンス完了後に指定ペインのキャッシュを破棄し、ネイティブ解像度で再シェイプさせる
+    pub fn commit_pane_font_size(&mut self, pane_id: PaneId) {
+        self.pane_cache.remove(&pane_id);
+        self.cached_ime_preedit.clear();
     }
 
     /// スケール変更時に対象ペインのカスタムセル寸法を再計算する
