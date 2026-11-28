@@ -3,6 +3,7 @@ mod app_handler;
 mod app_shortcuts;
 mod app_state;
 mod browser;
+mod config;
 mod daemon;
 mod hook_cli;
 mod key_map;
@@ -67,6 +68,7 @@ pub(crate) struct TentApp {
     pub(crate) browsers: BrowserManager,
     pub(crate) layout: Option<AppLayout>,
     pub(crate) sidebar_state: SidebarState,
+    pub(crate) font_size_pt: f32,
     pub(crate) key_encoder: Encoder,
 
     pub(crate) modifiers: ModifiersState,
@@ -111,6 +113,9 @@ impl TentApp {
         let key_encoder = Encoder::new().expect("failed to create ghostty key encoder");
         let saved = SavedState::load();
         let sidebar_state = saved.sidebar_state;
+        let font_size_pt = saved
+            .font_size_pt
+            .unwrap_or_else(|| config::AppConfig::current().font_size);
         let now = Instant::now();
         let browsers = BrowserManager::new(proxy.clone());
         Self {
@@ -125,6 +130,7 @@ impl TentApp {
             browsers,
             layout: None,
             sidebar_state,
+            font_size_pt,
             key_encoder,
             modifiers: ModifiersState::empty(),
             cursor_pos: (0.0, 0.0),
@@ -210,13 +216,40 @@ impl TentApp {
     pub(crate) fn save_state(&mut self) {
         self.sync_live_browser_urls();
         if let Some(ws) = &self.workspace {
+            let default_pt = config::AppConfig::current().font_size;
+            let font_size_pt =
+                ((self.font_size_pt - default_pt).abs() > 0.01).then_some(self.font_size_pt);
             let state = SavedState {
                 sidebar_state: self.sidebar_state,
                 active_slot: ws.active_slot,
                 window_geometry: self.current_window_geometry(),
+                font_size_pt,
                 slots: ws.export_saved_slots(),
             };
             state.save();
+        }
+    }
+
+    pub(crate) fn apply_font_size_pt(&mut self, next_pt: f32) {
+        let clamped = config::clamp_font_size(next_pt);
+        self.font_size_pt = clamped;
+        let scale = self
+            .window
+            .as_ref()
+            .map(|w| w.scale_factor() as f32)
+            .unwrap_or(1.0);
+        let gap = (6.0 * scale).round();
+        if let Some(renderer) = self.renderer.as_mut()
+            && renderer.set_font_size_pt(clamped, scale)
+        {
+            let cw = renderer.cell_w;
+            let ch = renderer.cell_h;
+            if let (Some(ws), Some(layout)) = (self.workspace.as_mut(), self.layout.as_ref()) {
+                ws.resize_all(layout.main_inner_rect, gap, cw, ch);
+            }
+            self.selection = None;
+            self.save_state();
+            self.request_redraw_now();
         }
     }
 

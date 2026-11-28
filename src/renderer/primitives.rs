@@ -588,13 +588,17 @@ pub(super) fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-pub(super) fn measure_mono_cell(font_system: &mut FontSystem, font_size: f32) -> (f32, f32) {
+pub(super) fn measure_mono_cell(
+    font_system: &mut FontSystem,
+    font_family: &str,
+    font_size: f32,
+) -> (f32, f32) {
     let line_h = (font_size * 1.32).ceil();
     let metrics = Metrics::new(font_size, line_h);
     let mut buf = Buffer::new(font_system, metrics);
     buf.set_text(
         "MMMMMMMMMM",
-        &Attrs::new().family(Family::Name("Menlo")),
+        &Attrs::new().family(Family::Name(font_family)),
         Shaping::Basic,
         None,
     );

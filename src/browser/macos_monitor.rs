@@ -275,7 +275,19 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                 let opt = flags.contains(NSEventModifierFlags::Option);
                 let key_code = event.keyCode();
 
-                if let Some(shortcut) = match_macos_keycode_shortcut(key_code, shift, opt) {
+                let shortcut = match_macos_keycode_shortcut(key_code, shift, opt).or_else(|| {
+                    if shift
+                        && !opt
+                        && event
+                            .charactersIgnoringModifiers()
+                            .is_some_and(|s| s.to_string() == "+")
+                    {
+                        Some(AppShortcut::FontSizeIncrease)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(shortcut) = shortcut {
                     // ネイティブ URL バー（NSTextField）編集中は Cmd+←/→ を行頭/行末移動へ譲る
                     if matches!(
                         shortcut,
@@ -342,9 +354,11 @@ pub fn current_macos_modifiers() -> ModifiersState {
 fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option<AppShortcut> {
     if shift && !opt {
         return match key_code {
-            0x02 => Some(AppShortcut::SplitHorizontal), // D
-            0x0B => Some(AppShortcut::SplitBrowser),    // B
-            0x2C => Some(AppShortcut::ToggleHelp),      // ? (Shift+/)
+            0x02 => Some(AppShortcut::SplitHorizontal),  // D
+            0x0B => Some(AppShortcut::SplitBrowser),     // B
+            0x2C => Some(AppShortcut::ToggleHelp),       // ? (Shift+/)
+            0x18 => Some(AppShortcut::FontSizeIncrease), // + (Shift+=)
+            0x1D => Some(AppShortcut::FontSizeReset),    // Shift+0
             _ => None,
         };
     }
@@ -352,6 +366,7 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
         return match key_code {
             0x12 => Some(AppShortcut::ToggleCol(0)),               // 1
             0x13 => Some(AppShortcut::ToggleCol(1)),               // 2
+            0x1D => Some(AppShortcut::FontSizeReset),              // Opt+0
             0x0F => Some(AppShortcut::RestartApp),                 // R
             0x7B => Some(AppShortcut::FocusPane(FocusDir::Left)),  // Left
             0x7C => Some(AppShortcut::FocusPane(FocusDir::Right)), // Right
@@ -386,6 +401,8 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
         0x21 => Some(AppShortcut::FocusPane(FocusDir::Prev)), // [
         0x1E => Some(AppShortcut::FocusPane(FocusDir::Next)), // ]
         0x03 => Some(AppShortcut::Find),                      // F
+        0x18 => Some(AppShortcut::FontSizeIncrease),          // =
+        0x1B => Some(AppShortcut::FontSizeDecrease),          // -
         _ => None,
     }
 }

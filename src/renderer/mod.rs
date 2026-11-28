@@ -89,6 +89,8 @@ pub struct Renderer {
     atlas: TextAtlas,
     text_renderer: TextRenderer,
 
+    pub font_family: String,
+    pub font_size_pt: f32,
     pub font_size_px: f32,
     pub cell_w: f32,
     pub cell_h: f32,
@@ -147,6 +149,8 @@ impl Renderer {
         width: u32,
         height: u32,
         scale_factor: f32,
+        font_family: String,
+        font_size_pt: f32,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let width = width.max(1);
         let height = height.max(1);
@@ -370,7 +374,7 @@ impl Renderer {
         let mut font_db = glyphon::fontdb::Database::new();
         font_db.load_system_fonts();
         let mut font_system = FontSystem::new_with_locale_and_db("ja-JP".to_string(), font_db);
-        font_system.db_mut().set_monospace_family("Menlo");
+        font_system.db_mut().set_monospace_family(&font_family);
         let swash_cache = SwashCache::new();
         let glyphon_cache = Cache::new(&device);
         let mut viewport = Viewport::new(&device, &glyphon_cache);
@@ -379,8 +383,8 @@ impl Renderer {
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
-        let font_size_px = (13.5 * scale_factor).round().max(10.0);
-        let (cell_w, cell_h) = measure_mono_cell(&mut font_system, font_size_px);
+        let font_size_px = (font_size_pt * scale_factor).round().max(8.0);
+        let (cell_w, cell_h) = measure_mono_cell(&mut font_system, &font_family, font_size_px);
 
         let card_font_size = (11.0 * scale_factor).round().max(9.0);
         let card_metrics = Metrics::new(card_font_size, (card_font_size * 1.35).ceil());
@@ -449,6 +453,8 @@ impl Renderer {
             viewport,
             atlas,
             text_renderer,
+            font_family,
+            font_size_pt,
             font_size_px,
             cell_w,
             cell_h,
@@ -502,10 +508,11 @@ impl Renderer {
         self.viewport
             .update(&self.queue, Resolution { width, height });
 
-        let new_font_size = (13.5 * scale_factor).round().max(10.0);
+        let new_font_size = (self.font_size_pt * scale_factor).round().max(8.0);
         if (new_font_size - self.font_size_px).abs() > 0.1 {
             self.font_size_px = new_font_size;
-            let (cw, ch) = measure_mono_cell(&mut self.font_system, self.font_size_px);
+            let (cw, ch) =
+                measure_mono_cell(&mut self.font_system, &self.font_family, self.font_size_px);
             self.cell_w = cw;
             self.cell_h = ch;
             self.pane_cache.clear();
@@ -526,6 +533,25 @@ impl Renderer {
         }
         self.search_cache_key.4 = 0;
         self.help_cache_key = (0, 0);
+    }
+
+    /// ターミナルの論理フォントサイズ（pt）を変更し、セル寸法とキャッシュを再計算する
+    pub fn set_font_size_pt(&mut self, font_size_pt: f32, scale_factor: f32) -> bool {
+        let new_px = (font_size_pt * scale_factor).round().max(8.0);
+        if (self.font_size_pt - font_size_pt).abs() < 0.01
+            && (self.font_size_px - new_px).abs() < 0.1
+        {
+            return false;
+        }
+        self.font_size_pt = font_size_pt;
+        self.font_size_px = new_px;
+        let (cw, ch) =
+            measure_mono_cell(&mut self.font_system, &self.font_family, self.font_size_px);
+        self.cell_w = cw;
+        self.cell_h = ch;
+        self.pane_cache.clear();
+        self.cached_ime_preedit.clear();
+        true
     }
 
     /// 描画を実行し、フォーカス中ペインのカーソル物理矩形と再描画要求を返す

@@ -607,6 +607,15 @@ impl TentApp {
             AppShortcut::Find => {
                 self.start_search();
             }
+            AppShortcut::FontSizeIncrease => {
+                self.apply_font_size_pt(self.font_size_pt + crate::config::FONT_SIZE_STEP_PT);
+            }
+            AppShortcut::FontSizeDecrease => {
+                self.apply_font_size_pt(self.font_size_pt - crate::config::FONT_SIZE_STEP_PT);
+            }
+            AppShortcut::FontSizeReset => {
+                self.apply_font_size_pt(crate::config::AppConfig::current().font_size);
+            }
         }
     }
 }

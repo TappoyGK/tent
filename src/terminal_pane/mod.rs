@@ -158,20 +158,21 @@ pub struct TerminalPane {
 
 impl TerminalPane {
     fn apply_default_colors(terminal: &mut Terminal) {
+        let theme = crate::config::AppConfig::current().theme;
         let _ = terminal.set_default_bg_color(Some(RgbColor {
-            r: 0x16,
-            g: 0x18,
-            b: 0x1e,
+            r: theme.bg[0],
+            g: theme.bg[1],
+            b: theme.bg[2],
         }));
         let _ = terminal.set_default_fg_color(Some(RgbColor {
-            r: 0xd8,
-            g: 0xde,
-            b: 0xe9,
+            r: theme.fg[0],
+            g: theme.fg[1],
+            b: theme.fg[2],
         }));
         let _ = terminal.set_default_cursor_color(Some(RgbColor {
-            r: 0x88,
-            g: 0xc0,
-            b: 0xd0,
+            r: theme.cursor[0],
+            g: theme.cursor[1],
+            b: theme.cursor[2],
         }));
     }
 
@@ -179,7 +180,7 @@ impl TerminalPane {
         let mut terminal = Terminal::new(TerminalOptions {
             cols: cols.max(10),
             rows: rows.max(4),
-            max_scrollback: 1_000_000,
+            max_scrollback: crate::config::AppConfig::current().scrollback,
         })?;
         Self::apply_default_colors(&mut terminal);
         Ok(terminal)

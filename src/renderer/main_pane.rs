@@ -72,7 +72,7 @@ impl Renderer {
 
                                 let is_ascii = s.text.is_ascii();
                                 let family = if is_ascii {
-                                    Family::Name("Menlo")
+                                    Family::Name(&self.font_family)
                                 } else {
                                     // 日本語漢字の正しい字形（ヒラギノ角ゴシック）を優先し中華フォント落ちを防ぐ
                                     Family::Name("Hiragino Sans")
@@ -287,7 +287,7 @@ impl Renderer {
                         if self.cached_ime_preedit != overlays.ime_preedit {
                             let metrics = Metrics::new(self.font_size_px, self.cell_h);
                             let ascii_attrs = Attrs::new()
-                                .family(Family::Name("Menlo"))
+                                .family(Family::Name(&self.font_family))
                                 .color(Color::rgb(0xff, 0xff, 0xff));
                             let ja_attrs = Attrs::new()
                                 .family(Family::Name("Hiragino Sans"))

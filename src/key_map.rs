@@ -37,6 +37,9 @@ pub enum AppShortcut {
     Paste,                // Cmd+V
     ClearScreen,          // Cmd+K (画面・スクロールバッククリア)
     Find,                 // Cmd+F (ペイン内検索)
+    FontSizeIncrease,     // Cmd++ / Cmd+= (フォントサイズ拡大)
+    FontSizeDecrease,     // Cmd+- (フォントサイズ縮小)
+    FontSizeReset,        // Cmd+Shift+0 / Cmd+Opt+0 (フォントサイズ初期化)
 }
 
 /// Cmd+1..9/0、Cmd+Opt+1/2、Cmd+\、iTerm2互換ペイン操作、ブラウザ操作、Cmd+C/V を判定する
@@ -65,10 +68,15 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
     }
 
     if mods.shift_key() && !mods.alt_key() {
+        if matches!(&event.logical_key, Key::Character(c) if c == "+") {
+            return Some(AppShortcut::FontSizeIncrease);
+        }
         return match code {
             KeyCode::KeyD => Some(AppShortcut::SplitHorizontal),
             KeyCode::KeyB => Some(AppShortcut::SplitBrowser),
             KeyCode::Slash => Some(AppShortcut::ToggleHelp),
+            KeyCode::Equal => Some(AppShortcut::FontSizeIncrease),
+            KeyCode::Digit0 => Some(AppShortcut::FontSizeReset),
             _ => None,
         };
     }
@@ -77,6 +85,7 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         return match code {
             KeyCode::Digit1 => Some(AppShortcut::ToggleCol(0)),
             KeyCode::Digit2 => Some(AppShortcut::ToggleCol(1)),
+            KeyCode::Digit0 => Some(AppShortcut::FontSizeReset),
             KeyCode::KeyR => Some(AppShortcut::RestartApp),
             KeyCode::ArrowLeft => Some(AppShortcut::FocusPane(FocusDir::Left)),
             KeyCode::ArrowRight => Some(AppShortcut::FocusPane(FocusDir::Right)),
@@ -116,6 +125,8 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         KeyCode::KeyV => Some(AppShortcut::Paste),
         KeyCode::KeyK => Some(AppShortcut::ClearScreen),
         KeyCode::KeyF => Some(AppShortcut::Find),
+        KeyCode::Equal => Some(AppShortcut::FontSizeIncrease),
+        KeyCode::Minus => Some(AppShortcut::FontSizeDecrease),
         _ => None,
     }
 }

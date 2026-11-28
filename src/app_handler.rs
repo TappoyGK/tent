@@ -49,8 +49,18 @@ impl ApplicationHandler for TentApp {
         let size = window.inner_size();
         let layout = AppLayout::compute(size.width, size.height, scale, self.sidebar_state);
 
-        let renderer = Renderer::new(window.surface_target(), size.width, size.height, scale)
-            .expect("failed to initialize wgpu renderer");
+        let cfg = crate::config::AppConfig::current();
+        self.font_size_pt = saved.font_size_pt.unwrap_or(cfg.font_size);
+
+        let renderer = Renderer::new(
+            window.surface_target(),
+            size.width,
+            size.height,
+            scale,
+            cfg.font_family.clone(),
+            self.font_size_pt,
+        )
+        .expect("failed to initialize wgpu renderer");
 
         // デーモンへ接続（未起動なら自動デタッチ起動）し、生きたペインをすべて再接続
         // スリープや描画停止中に GUI 側キューが際限なく膨張するのを防ぐため有界チャネルを使用し、
