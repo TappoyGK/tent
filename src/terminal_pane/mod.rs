@@ -43,6 +43,8 @@ const BACKGROUND_NOTIFY_MIN_DURATION: Duration = Duration::from_secs(5);
 const ACTIVE_OUTPUT_FAST_PATH: Duration = Duration::from_millis(50);
 /// DEC Mode 2026 (Synchronized Output) で描画ホールドを許可する最大時間（固まり防止）
 const SYNC_OUTPUT_MAX_HOLD: Duration = Duration::from_secs(1);
+/// リサイズ（SIGWINCH）直後に TUI が画面クリア（CSI 2 J）してから再描画する間の空フレームを抑止する最大保持時間
+const RESIZE_CLEAR_HOLD: Duration = Duration::from_millis(60);
 /// agy の Working 中に PTY 出力が止まってからパーミッション確認プロンプトを検知するまでの無出力時間
 const AGY_PERMISSION_PROMPT_IDLE: Duration = Duration::from_millis(1200);
 
@@ -663,13 +665,25 @@ impl TerminalPane {
     /// 書き換え途中のチラつき（画面クリア直後の中間フレーム表示）を防ぐため、
     /// 解除されるまで（最大 1 秒）前の完成済みフレームを維持する。
     pub fn is_render_held(&mut self, now: Instant) -> bool {
-        let sync_on = self.terminal.mode(Mode::SYNC_OUTPUT).unwrap_or(false);
-        if !sync_on {
-            self.sync_hold_since = None;
+        if self.terminal.mode(Mode::SYNC_OUTPUT).unwrap_or(false) {
+            let started = *self.sync_hold_since.get_or_insert(now);
+            return now.duration_since(started) < SYNC_OUTPUT_MAX_HOLD;
+        }
+        self.sync_hold_since = None;
+        false
+    }
+
+    /// リサイズ（SIGWINCH）直後の画面クリア途中かどうか（60ms 以内かつ画面が空なら true）
+    pub fn is_post_resize_blank(&self, now: Instant, snap: &MainScreenSnapshot) -> bool {
+        let Some(t) = self.last_resize_instant else {
+            return false;
+        };
+        if now.duration_since(t) >= RESIZE_CLEAR_HOLD {
             return false;
         }
-        let started = *self.sync_hold_since.get_or_insert(now);
-        now.duration_since(started) < SYNC_OUTPUT_MAX_HOLD
+        snap.rows
+            .iter()
+            .all(|r| r.spans.iter().all(|s| s.text.trim().is_empty()) && r.box_glyphs.is_empty())
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {

@@ -34,15 +34,9 @@ impl Renderer {
                 let metrics = Metrics::new(pane_fs_px, pane_ch);
                 if let Some(pane) = root.terminal_pane_mut(pid) {
                     let prev_entry = self.pane_cache.remove(&pid);
-                    // ズーム操作中のプレビュー（target_font_size_px != font_size_px）では
-                    // デバウンス確定まで既存バッファを GPU スケールで再利用し、再シェイプを避ける
-                    let is_zoom_preview = prev_entry
+                    let font_changed = prev_entry
                         .as_ref()
-                        .is_some_and(|c| (c.target_font_size_px - c.font_size_px).abs() > 0.1);
-                    let font_changed = !is_zoom_preview
-                        && prev_entry
-                            .as_ref()
-                            .is_none_or(|c| (c.font_size_px - pane_fs_px).abs() > 0.1);
+                        .is_none_or(|c| (c.font_size_px - pane_fs_px).abs() > 0.1);
                     let width_changed =
                         font_changed || prev_entry.as_ref().is_none_or(|c| c.width_px != width_px);
                     let gen_changed = prev_entry
@@ -65,68 +59,144 @@ impl Renderer {
                     }
 
                     let generation = pane.generation;
-                    let (prev_snap, mut row_spans) = match prev_entry {
-                        Some(entry) if !width_changed => (Some(entry.snapshot), entry.row_spans),
-                        _ => (None, Vec::new()),
+                    let has_prev = prev_entry.is_some();
+                    let prev_for_blank_hold = if !width_changed && has_prev {
+                        prev_entry
+                    } else {
+                        let (prev_snap, row_spans) = (None, Vec::new());
+                        if let Some((snap, dirty_rows)) = pane.update_main_snapshot(prev_snap, true)
+                        {
+                            let mut row_spans = row_spans;
+                            row_spans.resize_with(snap.rows.len(), Vec::new);
+                            for row_i in dirty_rows {
+                                let row_bufs = &mut row_spans[row_i];
+                                row_bufs.clear();
+                                for s in &snap.rows[row_i].spans {
+                                    let mut buf = Buffer::new(&mut self.font_system, metrics);
+                                    buf.set_wrap(Wrap::None);
+                                    buf.set_size(Some(rect.w), Some(pane_ch));
+
+                                    let is_ascii = s.text.is_ascii();
+                                    let family = if is_ascii {
+                                        Family::Name(&self.font_family)
+                                    } else {
+                                        Family::Name("Hiragino Sans")
+                                    };
+                                    let mut attrs = Attrs::new()
+                                        .family(family)
+                                        .color(Color::rgb(s.fg[0], s.fg[1], s.fg[2]));
+                                    if s.bold {
+                                        attrs = attrs.weight(Weight::BOLD);
+                                    }
+                                    if s.italic {
+                                        attrs = attrs.style(Style::Italic);
+                                    }
+                                    let shaping = if is_ascii {
+                                        Shaping::Basic
+                                    } else {
+                                        Shaping::Advanced
+                                    };
+                                    buf.set_text(&s.text, &attrs, shaping, None);
+                                    buf.shape_until_scroll(&mut self.font_system, false);
+
+                                    row_bufs.push(CachedMainSpan {
+                                        start_col: s.start_col,
+                                        is_wide: s.is_wide,
+                                        buffer: buf,
+                                    });
+                                }
+                            }
+                            self.pane_cache.insert(
+                                pid,
+                                CachedPaneVisual {
+                                    generation,
+                                    width_px,
+                                    font_size_px: pane_fs_px,
+                                    cell_w: pane_cw,
+                                    cell_h: pane_ch,
+                                    snapshot: snap,
+                                    row_spans,
+                                },
+                            );
+                        }
+                        continue;
                     };
 
-                    if let Some((snap, dirty_rows)) =
-                        pane.update_main_snapshot(prev_snap, width_changed)
-                    {
-                        row_spans.resize_with(snap.rows.len(), Vec::new);
-                        for row_i in dirty_rows {
-                            let row_bufs = &mut row_spans[row_i];
-                            row_bufs.clear();
-                            for s in &snap.rows[row_i].spans {
-                                let mut buf = Buffer::new(&mut self.font_system, metrics);
-                                buf.set_wrap(Wrap::None);
-                                buf.set_size(Some(rect.w), Some(pane_ch));
-
-                                let is_ascii = s.text.is_ascii();
-                                let family = if is_ascii {
-                                    Family::Name(&self.font_family)
-                                } else {
-                                    // 日本語漢字の正しい字形（ヒラギノ角ゴシック）を優先し中華フォント落ちを防ぐ
-                                    Family::Name("Hiragino Sans")
-                                };
-                                let mut attrs = Attrs::new()
-                                    .family(family)
-                                    .color(Color::rgb(s.fg[0], s.fg[1], s.fg[2]));
-                                if s.bold {
-                                    attrs = attrs.weight(Weight::BOLD);
-                                }
-                                if s.italic {
-                                    attrs = attrs.style(Style::Italic);
-                                }
-                                let shaping = if is_ascii {
-                                    Shaping::Basic
-                                } else {
-                                    Shaping::Advanced
-                                };
-                                buf.set_text(&s.text, &attrs, shaping, None);
-                                buf.shape_until_scroll(&mut self.font_system, false);
-
-                                row_bufs.push(CachedMainSpan {
-                                    start_col: s.start_col,
-                                    is_wide: s.is_wide,
-                                    buffer: buf,
-                                });
+                    if let Some(prev_entry) = prev_for_blank_hold {
+                        let prev_snap = prev_entry.snapshot;
+                        let mut row_spans = prev_entry.row_spans;
+                        if let Some((snap, dirty_rows)) =
+                            pane.update_main_snapshot(Some(prev_snap.clone()), false)
+                        {
+                            // SIGWINCH 直後の TUI 画面クリア（CSI 2 J）による一瞬の真っ暗フラッシュを抑止する
+                            if pane.is_post_resize_blank(now, &snap) {
+                                self.pane_cache.insert(
+                                    pid,
+                                    CachedPaneVisual {
+                                        generation: prev_entry.generation,
+                                        width_px,
+                                        font_size_px: pane_fs_px,
+                                        cell_w: pane_cw,
+                                        cell_h: pane_ch,
+                                        snapshot: prev_snap,
+                                        row_spans,
+                                    },
+                                );
+                                continue;
                             }
-                        }
+                            row_spans.resize_with(snap.rows.len(), Vec::new);
+                            for row_i in dirty_rows {
+                                let row_bufs = &mut row_spans[row_i];
+                                row_bufs.clear();
+                                for s in &snap.rows[row_i].spans {
+                                    let mut buf = Buffer::new(&mut self.font_system, metrics);
+                                    buf.set_wrap(Wrap::None);
+                                    buf.set_size(Some(rect.w), Some(pane_ch));
 
-                        self.pane_cache.insert(
-                            pid,
-                            CachedPaneVisual {
-                                generation,
-                                width_px,
-                                font_size_px: pane_fs_px,
-                                target_font_size_px: pane_fs_px,
-                                cell_w: pane_cw,
-                                cell_h: pane_ch,
-                                snapshot: snap,
-                                row_spans,
-                            },
-                        );
+                                    let is_ascii = s.text.is_ascii();
+                                    let family = if is_ascii {
+                                        Family::Name(&self.font_family)
+                                    } else {
+                                        Family::Name("Hiragino Sans")
+                                    };
+                                    let mut attrs = Attrs::new()
+                                        .family(family)
+                                        .color(Color::rgb(s.fg[0], s.fg[1], s.fg[2]));
+                                    if s.bold {
+                                        attrs = attrs.weight(Weight::BOLD);
+                                    }
+                                    if s.italic {
+                                        attrs = attrs.style(Style::Italic);
+                                    }
+                                    let shaping = if is_ascii {
+                                        Shaping::Basic
+                                    } else {
+                                        Shaping::Advanced
+                                    };
+                                    buf.set_text(&s.text, &attrs, shaping, None);
+                                    buf.shape_until_scroll(&mut self.font_system, false);
+
+                                    row_bufs.push(CachedMainSpan {
+                                        start_col: s.start_col,
+                                        is_wide: s.is_wide,
+                                        buffer: buf,
+                                    });
+                                }
+                            }
+
+                            self.pane_cache.insert(
+                                pid,
+                                CachedPaneVisual {
+                                    generation,
+                                    width_px,
+                                    font_size_px: pane_fs_px,
+                                    cell_w: pane_cw,
+                                    cell_h: pane_ch,
+                                    snapshot: snap,
+                                    row_spans,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -382,12 +452,7 @@ pub(super) fn push_main_pane_text_areas<'a>(
             continue;
         };
         let (cell_w, cell_h) = (cached.cell_w, cached.cell_h);
-        let glyph_scale = if cached.font_size_px > 0.1 {
-            (cached.target_font_size_px / cached.font_size_px).clamp(0.25, 4.0)
-        } else {
-            1.0
-        };
-        let wide_pad_x = ((cell_w * 2.0 - cached.target_font_size_px) * 0.5).max(0.0);
+        let wide_pad_x = ((cell_w * 2.0 - cached.font_size_px) * 0.5).max(0.0);
         let pane_bounds = safe_bounds(prect.x, prect.y, prect.right(), prect.bottom());
 
         for (row_i, row_spans) in cached.row_spans.iter().enumerate() {
@@ -412,7 +477,7 @@ pub(super) fn push_main_pane_text_areas<'a>(
                             buffer: &span.buffer,
                             left,
                             top,
-                            scale: glyph_scale,
+                            scale: 1.0,
                             bounds: left_clip,
                             default_color: Color::rgb(0xd8, 0xde, 0xe9),
                             custom_glyphs: &[],
@@ -429,7 +494,7 @@ pub(super) fn push_main_pane_text_areas<'a>(
                             buffer: &span.buffer,
                             left,
                             top,
-                            scale: glyph_scale,
+                            scale: 1.0,
                             bounds: right_clip,
                             default_color: Color::rgb(0xd8, 0xde, 0xe9),
                             custom_glyphs: &[],
@@ -442,7 +507,7 @@ pub(super) fn push_main_pane_text_areas<'a>(
                     buffer: &span.buffer,
                     left,
                     top,
-                    scale: glyph_scale,
+                    scale: 1.0,
                     bounds: pane_bounds,
                     default_color: Color::rgb(0xd8, 0xde, 0xe9),
                     custom_glyphs: &[],
