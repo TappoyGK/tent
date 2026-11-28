@@ -148,7 +148,6 @@ pub struct SavedState {
     pub sidebar_state: SidebarState,
     pub active_slot: usize,
     pub window_geometry: Option<WindowGeometry>,
-    pub font_size_pt: Option<f32>,
     pub slots: [SavedSlot; NUM_SLOTS],
 }
 
@@ -161,7 +160,6 @@ impl SavedState {
             sidebar_state: SidebarState::default(),
             active_slot: 0,
             window_geometry: None,
-            font_size_pt: None,
             slots: std::array::from_fn(|_| SavedSlot {
                 last_cwd: home.clone(),
                 focused_pane: None,
@@ -223,13 +221,6 @@ impl SavedState {
                 "window_y" => win_y = val.trim().parse::<i32>().ok(),
                 "window_w" => win_w = val.trim().parse::<u32>().ok(),
                 "window_h" => win_h = val.trim().parse::<u32>().ok(),
-                "font_size" => {
-                    if let Ok(pt) = val.trim().parse::<f32>()
-                        && pt.is_finite()
-                    {
-                        state.font_size_pt = Some(crate::config::clamp_font_size(pt));
-                    }
-                }
                 other => {
                     if let Some(rest) = other.strip_prefix("slot.") {
                         if let Some(idx_str) = rest.strip_suffix(".cwd")
@@ -318,9 +309,6 @@ impl SavedState {
             out.push_str(&format!("window_y={}\n", g.y));
             out.push_str(&format!("window_w={}\n", g.width));
             out.push_str(&format!("window_h={}\n", g.height));
-        }
-        if let Some(pt) = self.font_size_pt {
-            out.push_str(&format!("font_size={pt:.1}\n"));
         }
         for (i, slot) in self.slots.iter().enumerate() {
             let encoded_cwd = encode_token(&slot.last_cwd.to_string_lossy());

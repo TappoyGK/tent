@@ -534,6 +534,47 @@ impl Workspace {
         }
     }
 
+    /// 指定ペイン 1 つだけのカスタムセル寸法を更新し、そのペインだけをリサイズする
+    pub fn resize_single_pane(&mut self, pane_id: PaneId, custom_cell: Option<(f32, f32)>) -> bool {
+        let (area, gap, default_cw, default_ch) =
+            (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
+        let slot = &mut self.slots[self.active_slot];
+        let mut rects = Vec::new();
+        if let Some(root) = &slot.root {
+            root.compute_rects(area, gap, &mut rects);
+        }
+        let Some((_, rect)) = rects.into_iter().find(|(pid, _)| *pid == pane_id) else {
+            return false;
+        };
+        if let Some(root) = &mut slot.root
+            && let Some(pane) = root.terminal_pane_mut(pane_id)
+        {
+            pane.custom_cell_size = custom_cell;
+            let (cw, ch) = custom_cell.unwrap_or((default_cw, default_ch));
+            let cols = (rect.w / cw).floor().max(10.0) as u16;
+            let rows = (rect.h / ch).floor().max(4.0) as u16;
+            let cw_px = cw.round().max(1.0) as u32;
+            let ch_px = ch.round().max(1.0) as u32;
+            pane.resize(cols, rows, cw_px, ch_px);
+            return true;
+        }
+        false
+    }
+
+    /// DPI スケール変更時に、カスタムフォントサイズを持つペインのセル寸法を一括再同期する
+    pub fn sync_custom_cell_sizes(
+        &mut self,
+        mut resolver: impl FnMut(PaneId) -> Option<(f32, f32)>,
+    ) {
+        for slot in &mut self.slots {
+            if let Some(root) = &mut slot.root {
+                root.for_each_terminal_mut(&mut |pane| {
+                    pane.custom_cell_size = resolver(pane.id);
+                });
+            }
+        }
+    }
+
     pub fn feed_output(&mut self, pane_id: PaneId, bytes: &[u8], window_focused: bool) {
         for (idx, slot) in self.slots.iter_mut().enumerate() {
             if let Some(root) = &mut slot.root

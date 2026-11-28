@@ -54,6 +54,9 @@ struct CachedMainSpan {
 struct CachedPaneVisual {
     generation: u64,
     width_px: u32,
+    font_size_px: f32,
+    cell_w: f32,
+    cell_h: f32,
     snapshot: MainScreenSnapshot,
     /// 行単位のテキストキャッシュ（dirty な行のみ再シェイプ）
     row_spans: Vec<Vec<CachedMainSpan>>,
@@ -90,10 +93,14 @@ pub struct Renderer {
     text_renderer: TextRenderer,
 
     pub font_family: String,
-    pub font_size_pt: f32,
+    pub default_font_size_pt: f32,
     pub font_size_px: f32,
     pub cell_w: f32,
     pub cell_h: f32,
+    /// ペイン個別の論理フォントサイズ（pt）。既定値と同じペインは保持しない。
+    pane_font_sizes: HashMap<PaneId, f32>,
+    /// 物理フォントサイズ（丸め px）ごとのセル寸法キャッシュ（O(1) 参照）
+    cell_metrics_cache: HashMap<u32, (f32, f32)>,
 
     // ペインごとの行単位メイン画面テキストキャッシュ
     pane_cache: HashMap<PaneId, CachedPaneVisual>,
@@ -385,6 +392,8 @@ impl Renderer {
 
         let font_size_px = (font_size_pt * scale_factor).round().max(8.0);
         let (cell_w, cell_h) = measure_mono_cell(&mut font_system, &font_family, font_size_px);
+        let mut cell_metrics_cache = HashMap::new();
+        cell_metrics_cache.insert(font_size_px.round() as u32, (cell_w, cell_h));
 
         let card_font_size = (11.0 * scale_factor).round().max(9.0);
         let card_metrics = Metrics::new(card_font_size, (card_font_size * 1.35).ceil());
@@ -454,10 +463,12 @@ impl Renderer {
             atlas,
             text_renderer,
             font_family,
-            font_size_pt,
+            default_font_size_pt: font_size_pt,
             font_size_px,
             cell_w,
             cell_h,
+            pane_font_sizes: HashMap::new(),
+            cell_metrics_cache,
             pane_cache: HashMap::new(),
             ime_preedit_spans: Vec::new(),
             cached_ime_preedit: String::new(),
@@ -508,11 +519,10 @@ impl Renderer {
         self.viewport
             .update(&self.queue, Resolution { width, height });
 
-        let new_font_size = (self.font_size_pt * scale_factor).round().max(8.0);
+        let new_font_size = (self.default_font_size_pt * scale_factor).round().max(8.0);
         if (new_font_size - self.font_size_px).abs() > 0.1 {
             self.font_size_px = new_font_size;
-            let (cw, ch) =
-                measure_mono_cell(&mut self.font_system, &self.font_family, self.font_size_px);
+            let (cw, ch) = self.measure_cell_cached(self.font_size_px);
             self.cell_w = cw;
             self.cell_h = ch;
             self.pane_cache.clear();
@@ -535,23 +545,81 @@ impl Renderer {
         self.help_cache_key = (0, 0);
     }
 
-    /// ターミナルの論理フォントサイズ（pt）を変更し、セル寸法とキャッシュを再計算する
-    pub fn set_font_size_pt(&mut self, font_size_pt: f32, scale_factor: f32) -> bool {
-        let new_px = (font_size_pt * scale_factor).round().max(8.0);
-        if (self.font_size_pt - font_size_pt).abs() < 0.01
-            && (self.font_size_px - new_px).abs() < 0.1
-        {
-            return false;
+    fn measure_cell_cached(&mut self, font_size_px: f32) -> (f32, f32) {
+        let key = font_size_px.round().max(8.0) as u32;
+        if let Some(&dims) = self.cell_metrics_cache.get(&key) {
+            return dims;
         }
-        self.font_size_pt = font_size_pt;
-        self.font_size_px = new_px;
-        let (cw, ch) =
-            measure_mono_cell(&mut self.font_system, &self.font_family, self.font_size_px);
-        self.cell_w = cw;
-        self.cell_h = ch;
-        self.pane_cache.clear();
+        let dims = measure_mono_cell(&mut self.font_system, &self.font_family, key as f32);
+        self.cell_metrics_cache.insert(key, dims);
+        dims
+    }
+
+    pub fn pane_font_size_pt(&self, pane_id: PaneId) -> f32 {
+        self.pane_font_sizes
+            .get(&pane_id)
+            .copied()
+            .unwrap_or(self.default_font_size_pt)
+    }
+
+    pub(super) fn pane_font_metrics(
+        &mut self,
+        pane_id: PaneId,
+        scale_factor: f32,
+    ) -> (f32, f32, f32) {
+        let pt = self.pane_font_size_pt(pane_id);
+        let px = (pt * scale_factor).round().max(8.0);
+        let (cw, ch) = self.measure_cell_cached(px);
+        (px, cw, ch)
+    }
+
+    /// 指定ペインの現在のセル寸法（幅・高さ）を返す
+    pub fn pane_cell_size(&self, pane_id: PaneId) -> (f32, f32) {
+        if let Some(cached) = self.pane_cache.get(&pane_id) {
+            return (cached.cell_w, cached.cell_h);
+        }
+        (self.cell_w, self.cell_h)
+    }
+
+    /// 指定ペインの論理フォントサイズ（pt）を変更し、そのペインのキャッシュだけを破棄する。
+    /// 変化がなければ `None`、変化した場合は `Some(custom_cell_size)`（既定に戻った場合は `Some(None)`）を返す。
+    pub fn set_pane_font_size_pt(
+        &mut self,
+        pane_id: PaneId,
+        next_pt: f32,
+        scale_factor: f32,
+    ) -> Option<Option<(f32, f32)>> {
+        let prev_pt = self.pane_font_size_pt(pane_id);
+        if (prev_pt - next_pt).abs() < 0.01 {
+            return None;
+        }
+        let custom = if (next_pt - self.default_font_size_pt).abs() < 0.01 {
+            self.pane_font_sizes.remove(&pane_id);
+            None
+        } else {
+            self.pane_font_sizes.insert(pane_id, next_pt);
+            let px = (next_pt * scale_factor).round().max(8.0);
+            Some(self.measure_cell_cached(px))
+        };
+        self.pane_cache.remove(&pane_id);
         self.cached_ime_preedit.clear();
-        true
+        Some(custom)
+    }
+
+    /// スケール変更時に対象ペインのカスタムセル寸法を再計算する
+    pub fn custom_cell_size_for_pane(
+        &mut self,
+        pane_id: PaneId,
+        scale_factor: f32,
+    ) -> Option<(f32, f32)> {
+        let pt = self.pane_font_sizes.get(&pane_id).copied()?;
+        let px = (pt * scale_factor).round().max(8.0);
+        Some(self.measure_cell_cached(px))
+    }
+
+    /// 閉じられたペインの個別フォントサイズ記録を破棄する
+    pub fn remove_pane_font_size(&mut self, pane_id: PaneId) {
+        self.pane_font_sizes.remove(&pane_id);
     }
 
     /// 描画を実行し、フォーカス中ペインのカーソル物理矩形と再描画要求を返す
@@ -570,7 +638,7 @@ impl Renderer {
         // 1. アクティブスロットの全ペインを行単位 dirty 追跡で差分更新
         let active_pane_rects =
             workspace.slots[active_idx].compute_pane_rects(layout.main_inner_rect, pane_gap);
-        self.update_active_pane_cache(workspace, active_idx, &active_pane_rects);
+        self.update_active_pane_cache(workspace, active_idx, &active_pane_rects, scale_factor);
 
         // 2. 展開されている列の非アクティブスロットのみ縮小プレビューを最新化
         for (i, slot) in workspace.slots.iter_mut().enumerate() {
@@ -699,7 +767,6 @@ impl Renderer {
 
         // TextArea 構築
         let mut text_areas: Vec<TextArea> = Vec::with_capacity(256);
-        let wide_pad_x = ((self.cell_w * 2.0 - self.font_size_px) * 0.5).max(0.0);
 
         status_bar::push_status_bar_text_areas(
             &self.main_status_buffer,
@@ -721,14 +788,11 @@ impl Renderer {
         );
         main_pane::push_main_pane_text_areas(
             &self.pane_cache,
-            self.cell_w,
-            self.cell_h,
             &self.ime_preedit_spans,
             layout,
             &active_pane_rects,
             overlays,
             &main_res,
-            wide_pad_x,
             &mut text_areas,
         );
         footer::push_footer_text_areas(

@@ -68,7 +68,6 @@ pub(crate) struct TentApp {
     pub(crate) browsers: BrowserManager,
     pub(crate) layout: Option<AppLayout>,
     pub(crate) sidebar_state: SidebarState,
-    pub(crate) font_size_pt: f32,
     pub(crate) key_encoder: Encoder,
 
     pub(crate) modifiers: ModifiersState,
@@ -113,9 +112,6 @@ impl TentApp {
         let key_encoder = Encoder::new().expect("failed to create ghostty key encoder");
         let saved = SavedState::load();
         let sidebar_state = saved.sidebar_state;
-        let font_size_pt = saved
-            .font_size_pt
-            .unwrap_or_else(|| config::AppConfig::current().font_size);
         let now = Instant::now();
         let browsers = BrowserManager::new(proxy.clone());
         Self {
@@ -130,7 +126,6 @@ impl TentApp {
             browsers,
             layout: None,
             sidebar_state,
-            font_size_pt,
             key_encoder,
             modifiers: ModifiersState::empty(),
             cursor_pos: (0.0, 0.0),
@@ -216,39 +211,45 @@ impl TentApp {
     pub(crate) fn save_state(&mut self) {
         self.sync_live_browser_urls();
         if let Some(ws) = &self.workspace {
-            let default_pt = config::AppConfig::current().font_size;
-            let font_size_pt =
-                ((self.font_size_pt - default_pt).abs() > 0.01).then_some(self.font_size_pt);
             let state = SavedState {
                 sidebar_state: self.sidebar_state,
                 active_slot: ws.active_slot,
                 window_geometry: self.current_window_geometry(),
-                font_size_pt,
                 slots: ws.export_saved_slots(),
             };
             state.save();
         }
     }
 
-    pub(crate) fn apply_font_size_pt(&mut self, next_pt: f32) {
-        let clamped = config::clamp_font_size(next_pt);
-        self.font_size_pt = clamped;
+    /// フォーカス中のターミナルペイン 1 つだけのフォントサイズを変更・リセットする
+    pub(crate) fn apply_focused_pane_font_size(&mut self, delta: Option<f32>) {
+        let Some(pid) = self
+            .workspace
+            .as_mut()
+            .and_then(Workspace::active_pane_mut)
+            .map(|p| p.id)
+        else {
+            return;
+        };
         let scale = self
             .window
             .as_ref()
             .map(|w| w.scale_factor() as f32)
             .unwrap_or(1.0);
-        let gap = (6.0 * scale).round();
-        if let Some(renderer) = self.renderer.as_mut()
-            && renderer.set_font_size_pt(clamped, scale)
-        {
-            let cw = renderer.cell_w;
-            let ch = renderer.cell_h;
-            if let (Some(ws), Some(layout)) = (self.workspace.as_mut(), self.layout.as_ref()) {
-                ws.resize_all(layout.main_inner_rect, gap, cw, ch);
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let next_pt = match delta {
+            Some(d) => config::clamp_font_size(renderer.pane_font_size_pt(pid) + d),
+            None => config::AppConfig::current().font_size,
+        };
+        if let Some(custom_cell) = renderer.set_pane_font_size_pt(pid, next_pt, scale) {
+            if let Some(ws) = self.workspace.as_mut() {
+                ws.resize_single_pane(pid, custom_cell);
             }
-            self.selection = None;
-            self.save_state();
+            if self.selection.as_ref().is_some_and(|s| s.pane_id == pid) {
+                self.selection = None;
+            }
             self.request_redraw_now();
         }
     }
@@ -306,6 +307,9 @@ impl TentApp {
                 }
                 DaemonEvent::Exited { pane_id } => {
                     workspace.handle_pane_exited(pane_id);
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        renderer.remove_pane_font_size(pane_id);
+                    }
                     if self
                         .selection
                         .as_ref()
@@ -376,6 +380,7 @@ impl TentApp {
             let cw = renderer.cell_w;
             let ch = renderer.cell_h;
             if let Some(ws) = self.workspace.as_mut() {
+                ws.sync_custom_cell_sizes(|pid| renderer.custom_cell_size_for_pane(pid, scale));
                 ws.resize_all(layout.main_inner_rect, gap, cw, ch);
             }
         }
@@ -472,7 +477,11 @@ impl TentApp {
         if !sel.active || !sel.has_dragged {
             return false;
         }
-        let cell_h = self.renderer.as_ref().map(|r| r.cell_h).unwrap_or(20.0);
+        let cell_h = self
+            .renderer
+            .as_ref()
+            .map(|r| r.pane_cell_size(sel.pane_id).1)
+            .unwrap_or(20.0);
         if selection_autoscroll_delta(self.cursor_pos.1, sel.pane_rect, cell_h) == 0 {
             return false;
         }
@@ -483,12 +492,19 @@ impl TentApp {
             .is_some_and(|pane| !pane.is_alt_screen())
     }
 
-    pub(crate) fn pixel_to_cell(&self, pane_rect: Rect, px: f32, py: f32) -> (u16, u16) {
+    pub(crate) fn pixel_to_cell(
+        &self,
+        pane_id: PaneId,
+        pane_rect: Rect,
+        px: f32,
+        py: f32,
+    ) -> (u16, u16) {
         let Some(renderer) = &self.renderer else {
             return (0, 0);
         };
-        let col = ((px - pane_rect.x) / renderer.cell_w).floor().max(0.0) as u16;
-        let row = ((py - pane_rect.y) / renderer.cell_h).floor().max(0.0) as u16;
+        let (cell_w, cell_h) = renderer.pane_cell_size(pane_id);
+        let col = ((px - pane_rect.x) / cell_w).floor().max(0.0) as u16;
+        let row = ((py - pane_rect.y) / cell_h).floor().max(0.0) as u16;
         (col, row)
     }
 
@@ -502,7 +518,7 @@ impl TentApp {
         let pid = sel.pane_id;
         let rect = sel.pane_rect;
         let mode = sel.mode;
-        let vp_cell = self.pixel_to_cell(rect, px, py);
+        let vp_cell = self.pixel_to_cell(pid, rect, px, py);
 
         let computed = self
             .workspace
@@ -566,7 +582,7 @@ impl TentApp {
             let (px, py) = self.cursor_pos;
             let hit = self.workspace.as_ref().and_then(|ws| ws.pane_at(px, py));
             if let Some((pid, prect)) = hit {
-                let (col, row) = self.pixel_to_cell(prect, px, py);
+                let (col, row) = self.pixel_to_cell(pid, prect, px, py);
                 self.workspace
                     .as_mut()
                     .and_then(|ws| ws.active_slot_mut().root.as_mut())

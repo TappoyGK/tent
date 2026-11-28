@@ -608,13 +608,13 @@ impl TentApp {
                 self.start_search();
             }
             AppShortcut::FontSizeIncrease => {
-                self.apply_font_size_pt(self.font_size_pt + crate::config::FONT_SIZE_STEP_PT);
+                self.apply_focused_pane_font_size(Some(crate::config::FONT_SIZE_STEP_PT));
             }
             AppShortcut::FontSizeDecrease => {
-                self.apply_font_size_pt(self.font_size_pt - crate::config::FONT_SIZE_STEP_PT);
+                self.apply_focused_pane_font_size(Some(-crate::config::FONT_SIZE_STEP_PT));
             }
             AppShortcut::FontSizeReset => {
-                self.apply_font_size_pt(crate::config::AppConfig::current().font_size);
+                self.apply_focused_pane_font_size(None);
             }
         }
     }

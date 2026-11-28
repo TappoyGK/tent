@@ -50,7 +50,6 @@ impl ApplicationHandler for TentApp {
         let layout = AppLayout::compute(size.width, size.height, scale, self.sidebar_state);
 
         let cfg = crate::config::AppConfig::current();
-        self.font_size_pt = saved.font_size_pt.unwrap_or(cfg.font_size);
 
         let renderer = Renderer::new(
             window.surface_target(),
@@ -58,7 +57,7 @@ impl ApplicationHandler for TentApp {
             size.height,
             scale,
             cfg.font_family.clone(),
-            self.font_size_pt,
+            cfg.font_size,
         )
         .expect("failed to initialize wgpu renderer");
 
@@ -439,7 +438,11 @@ impl ApplicationHandler for TentApp {
             self.last_autoscroll = now;
             if let Some(sel) = &self.selection {
                 let pid = sel.pane_id;
-                let cell_h = self.renderer.as_ref().map(|r| r.cell_h).unwrap_or(20.0);
+                let cell_h = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| r.pane_cell_size(pid).1)
+                    .unwrap_or(20.0);
                 let delta = selection_autoscroll_delta(self.cursor_pos.1, sel.pane_rect, cell_h);
                 let mut moved = false;
                 if delta != 0

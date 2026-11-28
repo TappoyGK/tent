@@ -377,7 +377,7 @@ impl TentApp {
                             {
                                 self.close_search();
                             }
-                            let vp_cell = self.pixel_to_cell(prect, px, py);
+                            let vp_cell = self.pixel_to_cell(pid, prect, px, py);
                             let now = Instant::now();
                             let click_tol = 8.0 * scale;
                             let click_count = match &self.last_click {
@@ -535,10 +535,15 @@ impl TentApp {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let (px, py) = self.cursor_pos;
+                let hovered_pane = self.workspace.as_ref().and_then(|ws| ws.pane_at(px, py));
                 let cell_h = self
                     .renderer
                     .as_ref()
-                    .map(|r| r.cell_h)
+                    .map(|r| match hovered_pane {
+                        Some((pid, _)) => r.pane_cell_size(pid).1,
+                        None => r.cell_h,
+                    })
                     .unwrap_or(24.0)
                     .max(1.0);
                 let lines = match delta {
@@ -551,12 +556,8 @@ impl TentApp {
                     }
                 };
                 if lines != 0 {
-                    let (px, py) = self.cursor_pos;
-                    let cell = self
-                        .workspace
-                        .as_ref()
-                        .and_then(|ws| ws.pane_at(px, py))
-                        .map(|(_, rect)| self.pixel_to_cell(rect, px, py))
+                    let cell = hovered_pane
+                        .map(|(pid, rect)| self.pixel_to_cell(pid, rect, px, py))
                         .unwrap_or((0, 0));
                     if let Some(ws) = self.workspace.as_mut()
                         && let Some(pane) = ws.active_pane_mut()
