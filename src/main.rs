@@ -197,26 +197,16 @@ impl TentApp {
         }
     }
 
-    /// WKWebView の最新 URL（YouTube 等の SPA 遷移含む）を Workspace と履歴へ同期する
+    /// WKWebView の最新 URL（YouTube 等の SPA 遷移含む）を Workspace へ同期する
     pub(crate) fn sync_live_browser_urls(&mut self) -> bool {
         let Some(ws) = self.workspace.as_mut() else {
             return false;
         };
-        let (live_urls, new_visits) = self.browsers.take_live_urls_and_new_visits();
         let mut changed = false;
-        for (pid, url) in live_urls {
+        for (pid, url) in self.browsers.live_urls() {
             if ws.update_browser_url(pid, url) {
                 changed = true;
             }
-        }
-        let mut history_dirty = false;
-        for url in new_visits {
-            if self.browser_history.record_visit(&url, "") {
-                history_dirty = true;
-            }
-        }
-        if history_dirty {
-            self.browser_history.save();
         }
         changed
     }

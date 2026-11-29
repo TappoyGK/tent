@@ -178,7 +178,6 @@ impl ApplicationHandler for TentApp {
             }
             AppEvent::BrowserUrlChanged { pane_id, url } => {
                 // サブフレームの URL で上書きされないよう、実メインフレームの URL を優先して同期
-                // 履歴への記録は sync_live_browser_urls() 内で実際にメインフレームへ表示された URL のみ行う
                 let live_changed = self.sync_live_browser_urls();
                 let mut changed = live_changed;
                 if !live_changed
@@ -189,6 +188,22 @@ impl ApplicationHandler for TentApp {
                     changed = true;
                 }
                 if changed {
+                    self.last_snapshot_poll =
+                        Instant::now() - SNAPSHOT_POLL_INTERVAL + Duration::from_millis(500);
+                    self.save_state();
+                    self.request_redraw_now();
+                }
+            }
+            AppEvent::BrowserPageCommitted { pane_id, url } => {
+                // メインフレームでナビゲーションが確定（didCommitNavigation）した URL のみ履歴へ記録する
+                if self.browser_history.record_visit(&url, "") {
+                    self.browser_history.save();
+                }
+                let url_changed = self
+                    .workspace
+                    .as_mut()
+                    .is_some_and(|ws| ws.update_browser_url(pane_id, url));
+                if url_changed {
                     self.last_snapshot_poll =
                         Instant::now() - SNAPSHOT_POLL_INTERVAL + Duration::from_millis(500);
                     self.save_state();

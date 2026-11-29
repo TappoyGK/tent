@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{NewWindowResponse, Rect as WryRect, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, Rect as WryRect, WebView, WebViewBuilder};
 
 pub use history::BrowserHistory;
 pub use macos_monitor::{current_macos_modifiers, install_macos_shortcut_monitor};
@@ -52,7 +52,6 @@ struct ManagedWebView {
     visible: bool,
     in_flight: Arc<AtomicBool>,
     zoom_level: f64,
-    last_recorded_url: Option<String>,
 }
 
 /// NativeWindow のコンテナビュー（TentRootView）上に兄弟配置する WKWebView 群を管理する
@@ -127,6 +126,7 @@ impl BrowserManager {
                 }
             } else {
                 let proxy_nav = self.proxy.clone();
+                let proxy_load = self.proxy.clone();
                 let proxy_title = self.proxy.clone();
                 let proxy_popup = self.proxy.clone();
                 let proxy_ipc = self.proxy.clone();
@@ -166,6 +166,17 @@ impl BrowserManager {
                         }
                         true
                     })
+                    .with_on_page_load_handler(move |event, committed_url| {
+                        if matches!(event, PageLoadEvent::Started)
+                            && (committed_url.starts_with("http://")
+                                || committed_url.starts_with("https://"))
+                        {
+                            let _ = proxy_load.send_event(AppEvent::BrowserPageCommitted {
+                                pane_id: id,
+                                url: committed_url,
+                            });
+                        }
+                    })
                     .with_document_title_changed_handler(move |title| {
                         let _ = proxy_title
                             .send_event(AppEvent::BrowserTitleChanged { pane_id: id, title });
@@ -197,7 +208,6 @@ impl BrowserManager {
                                 visible: true,
                                 in_flight: Arc::new(AtomicBool::new(false)),
                                 zoom_level: 1.0,
-                                last_recorded_url: None,
                             },
                         );
                         cursor_rects_dirty = true;
@@ -235,6 +245,7 @@ impl BrowserManager {
             size: LogicalSize::new(lw, lh).into(),
         };
         let proxy_nav = self.proxy.clone();
+        let proxy_load = self.proxy.clone();
         let proxy_title = self.proxy.clone();
         let proxy_popup = self.proxy.clone();
         let proxy_ipc = self.proxy.clone();
@@ -274,6 +285,22 @@ impl BrowserManager {
                 }
                 true
             })
+            .with_on_page_load_handler({
+                // バックグラウンド先読みの初回ロードは履歴へ数えず、以降の遷移から記録する
+                let skip_initial = AtomicBool::new(true);
+                move |event, committed_url| {
+                    if matches!(event, PageLoadEvent::Started)
+                        && !skip_initial.swap(false, Ordering::AcqRel)
+                        && (committed_url.starts_with("http://")
+                            || committed_url.starts_with("https://"))
+                    {
+                        let _ = proxy_load.send_event(AppEvent::BrowserPageCommitted {
+                            pane_id: id,
+                            url: committed_url,
+                        });
+                    }
+                }
+            })
             .with_document_title_changed_handler(move |title| {
                 let _ =
                     proxy_title.send_event(AppEvent::BrowserTitleChanged { pane_id: id, title });
@@ -304,7 +331,6 @@ impl BrowserManager {
                         visible: false,
                         in_flight: Arc::new(AtomicBool::new(false)),
                         zoom_level: 1.0,
-                        last_recorded_url: Some(nav_url),
                     },
                 );
             }
@@ -458,23 +484,17 @@ impl BrowserManager {
         !self.views.is_empty()
     }
 
-    /// 全 WebView の現在の実 URL（SPA の history.pushState 遷移含む）を取得し、
-    /// メインフレームで新たに表示された未記録 URL の一覧も返す
-    pub fn take_live_urls_and_new_visits(&mut self) -> (Vec<(PaneId, String)>, Vec<String>) {
-        let mut all = Vec::with_capacity(self.views.len());
-        let mut new_visits = Vec::new();
-        for (&id, managed) in &mut self.views {
+    /// 全 WebView の現在の実 URL（SPA の history.pushState 遷移含む）を取得する
+    pub fn live_urls(&self) -> Vec<(PaneId, String)> {
+        let mut out = Vec::with_capacity(self.views.len());
+        for (&id, managed) in &self.views {
             if let Ok(url) = managed.webview.url()
                 && !url.is_empty()
             {
-                if managed.last_recorded_url.as_deref() != Some(url.as_str()) {
-                    managed.last_recorded_url = Some(url.clone());
-                    new_visits.push(url.clone());
-                }
-                all.push((id, url));
+                out.push((id, url));
             }
         }
-        (all, new_visits)
+        out
     }
 
     /// 指定 WebView の現在のメインフレーム実 URL を返す

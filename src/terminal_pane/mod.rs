@@ -63,6 +63,10 @@ pub enum AppEvent {
         pane_id: PaneId,
         url: String,
     },
+    BrowserPageCommitted {
+        pane_id: PaneId,
+        url: String,
+    },
     BrowserTitleChanged {
         pane_id: PaneId,
         title: String,

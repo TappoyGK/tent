@@ -121,7 +121,7 @@ impl Renderer {
                     "  Cmd+L            URL バーへフォーカス（全選択・履歴補完）\n",
                     "  Cmd+R            ページ再読み込み\n",
                     "  Cmd+Left / Right 戻る / 進む（スワイプ対応）\n",
-                    "  Cmd+= / Cmd+- / Cmd+Shift+0  ページズーム拡大・縮小・初期化\n",
+                    "  Cmd+= / - / Shift+0 / Opt+0  ページズーム拡大・縮小・初期化\n",
                     "\n",
                     "[ Terminal & App ]\n",
                     "  Cmd+Click        URL を内蔵ブラウザで開く\n",
@@ -130,7 +130,7 @@ impl Renderer {
                     "  Cmd+C / Cmd+V    コピー / ペースト\n",
                     "  Cmd+F            ペイン内検索（Enter / Shift+Enter / Cmd+G / Cmd+Shift+G / Esc）\n",
                     "  Cmd+K            画面・スクロールバックをクリア\n",
-                    "  Cmd+= / Cmd+- / Cmd+Shift+0  フォントサイズ拡大・縮小・初期化\n",
+                    "  Cmd+= / - / Shift+0 / Opt+0  フォントサイズ拡大・縮小・初期化\n",
                     "  Cmd+Opt+R        TenT 本体再起動\n",
                     "  Cmd+/ / Cmd+?    このヘルプを表示 / 閉じる\n",
                 );
