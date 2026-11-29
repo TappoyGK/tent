@@ -239,12 +239,13 @@ impl TentApp {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
+        let prev_pt = renderer.pane_font_size_pt(pid);
         let next_pt = match delta {
-            Some(d) => config::clamp_font_size(renderer.pane_font_size_pt(pid) + d),
+            Some(d) => config::clamp_font_size(prev_pt + d),
             None => config::AppConfig::current().font_size,
         };
-        // 拡大した結果、ペイン矩形に最小グリッド（10列×4行）が収まらなくなる場合は拡大を止める
-        if delta.is_some_and(|d| d > 0.0)
+        // 拡大またはリセットで大きくなる結果、ペイン矩形に最小グリッド（10列×4行）が収まらない場合は止めてビープで知らせる
+        if next_pt > prev_pt
             && let Some(pane_rect) = self
                 .workspace
                 .as_ref()
@@ -252,6 +253,7 @@ impl TentApp {
         {
             let (next_cw, next_ch) = renderer.measure_cell_for_pt(next_pt, scale);
             if pane_rect.w < next_cw * 10.0 || pane_rect.h < next_ch * 4.0 {
+                macos::beep();
                 return;
             }
         }

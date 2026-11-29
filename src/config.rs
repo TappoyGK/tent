@@ -306,26 +306,26 @@ fn apply_config_entry(
         ("", "font_family") | ("font", "family") | ("font", "font_family") => match val.as_str() {
             Some(s) if !s.is_empty() => cfg.font_family = s.to_string(),
             _ => log_config_warning(&format!(
-                "TenT config.toml: invalid `{label}` value `{val}`"
+                "TenT config.toml: invalid `{label}` value `{val:?}`"
             )),
         },
         ("", "font_size") | ("font", "size") | ("font", "font_size") => match value_as_f32(val) {
             Some(n) => cfg.font_size = clamp_font_size(n),
             None => log_config_warning(&format!(
-                "TenT config.toml: invalid `{label}` value `{val}`"
+                "TenT config.toml: invalid `{label}` value `{val:?}`"
             )),
         },
         ("", "theme") | ("colors", "theme") | ("theme", "name") => {
             match val.as_str().and_then(ThemeColors::from_preset) {
                 Some(preset) => cfg.theme = preset,
-                None => log_config_warning(&format!("TenT config.toml: unknown theme `{val}`")),
+                None => log_config_warning(&format!("TenT config.toml: unknown theme `{val:?}`")),
             }
         }
         ("", "foreground") | ("colors", "foreground") | ("colors", "fg") => {
             match val.as_str().and_then(parse_hex_rgb) {
                 Some(rgb) => *fg_override = Some(rgb),
                 None => log_config_warning(&format!(
-                    "TenT config.toml: invalid `{label}` color `{val}`"
+                    "TenT config.toml: invalid `{label}` color `{val:?}`"
                 )),
             }
         }
@@ -333,7 +333,7 @@ fn apply_config_entry(
             match val.as_str().and_then(parse_hex_rgb) {
                 Some(rgb) => *bg_override = Some(rgb),
                 None => log_config_warning(&format!(
-                    "TenT config.toml: invalid `{label}` color `{val}`"
+                    "TenT config.toml: invalid `{label}` color `{val:?}`"
                 )),
             }
         }
@@ -341,14 +341,14 @@ fn apply_config_entry(
             match val.as_str().and_then(parse_hex_rgb) {
                 Some(rgb) => *cursor_override = Some(rgb),
                 None => log_config_warning(&format!(
-                    "TenT config.toml: invalid `{label}` color `{val}`"
+                    "TenT config.toml: invalid `{label}` color `{val:?}`"
                 )),
             }
         }
         ("", "shell") | ("terminal", "shell") => match val.as_str() {
             Some(s) if !s.is_empty() => cfg.shell = Some(s.to_string()),
             _ => log_config_warning(&format!(
-                "TenT config.toml: invalid `{label}` value `{val}`"
+                "TenT config.toml: invalid `{label}` value `{val:?}`"
             )),
         },
         ("", "scrollback_bytes") | ("terminal", "scrollback_bytes") => match value_as_usize(val) {
@@ -356,7 +356,7 @@ fn apply_config_entry(
                 cfg.scrollback_bytes = n.clamp(MIN_SCROLLBACK_BYTES, MAX_SCROLLBACK_BYTES);
             }
             None => log_config_warning(&format!(
-                "TenT config.toml: invalid `{label}` value `{val}`"
+                "TenT config.toml: invalid `{label}` value `{val:?}`"
             )),
         },
         ("", "scrollback") | ("terminal", "scrollback") | ("terminal", "max_scrollback") => {
@@ -377,7 +377,7 @@ pub fn resolve_valid_shell_from(configured: Option<&str>) -> String {
             return found;
         }
         log_config_warning(&format!(
-            "TenT: configured shell `{spec}` not found or not executable, falling back to default shell"
+            "TenT: configured shell `{spec}` not found or not executable, falling back to default shell (changes take effect after restarting the daemon)"
         ));
     }
     if let Ok(env_shell) = std::env::var("SHELL")

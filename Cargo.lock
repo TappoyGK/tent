@@ -2852,6 +2852,7 @@ dependencies = [
  "portable-pty",
  "raw-window-handle",
  "toml",
+ "ttf-parser",
  "wgpu",
  "wry",
 ]

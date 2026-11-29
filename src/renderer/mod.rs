@@ -964,8 +964,26 @@ impl Renderer {
     }
 }
 
-/// 指定ファミリー名がインストール済みかつ実描画で等幅（`i` と `M` の幅が一致）なら正規ファミリー名を返す。
-/// 存在しない、または比例フォントの場合は `None` を返す。
+fn face_has_outline_and_unicode_ascii(data: &[u8], index: u32) -> bool {
+    let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        return false;
+    };
+    let has_outline = face.tables().glyf.is_some() || face.tables().cff.is_some();
+    if !has_outline {
+        return false;
+    }
+    let Some(cmap) = face.tables().cmap else {
+        return false;
+    };
+    cmap.subtables.into_iter().any(|st| {
+        st.is_unicode()
+            && st.glyph_index('i' as u32).is_some()
+            && st.glyph_index('M' as u32).is_some()
+    })
+}
+
+/// 指定ファミリー名がインストール済み・アウトラインあり・Unicode ASCII 対応かつ実描画で等幅（`i` と `M` の幅が一致）なら
+/// 正規ファミリー名を返す。ビットマップ専用・記号フォント・比例フォント・未検出の場合は `None` を返す。
 fn resolve_monospace_font_family(font_system: &mut FontSystem, requested: &str) -> Option<String> {
     let requested = requested.trim();
     if requested.is_empty() {
@@ -988,6 +1006,24 @@ fn resolve_monospace_font_family(font_system: &mut FontSystem, requested: &str) 
         }
     }
     let canonical = exact.or(ci_match)?;
+
+    // シェイプ前にアウトライン（glyf/CFF）と Unicode cmap（'i'/'M'）を検証し、
+    // ビットマップ専用フォント（swash でのオーバーフロー回避）や記号フォント（Webdings 等）を除外する
+    let candidate_ids: Vec<_> = font_system
+        .db()
+        .faces()
+        .filter(|face| face.families.iter().any(|(name, _)| name == &canonical))
+        .map(|face| face.id)
+        .collect();
+    let has_usable_face = candidate_ids.into_iter().any(|id| {
+        font_system
+            .db()
+            .with_face_data(id, face_has_outline_and_unicode_ascii)
+            .unwrap_or(false)
+    });
+    if !has_usable_face {
+        return None;
+    }
 
     let measure_str = |fs: &mut FontSystem, text: &str| -> f32 {
         let mut buf = Buffer::new(fs, Metrics::new(16.0, 20.0));
@@ -1037,7 +1073,7 @@ mod tests {
             resolve_monospace_font_family(&mut fs, "Courier").as_deref(),
             Some("Courier")
         );
-        // 存在しないフォントや比例フォント（Hiragino Sans / Osaka）は拒否されること
+        // 存在しないフォント・比例フォント・記号フォント・ビットマップフォントはパニックせず拒否されること
         assert_eq!(
             resolve_monospace_font_family(&mut fs, "NoSuchFontXYZ"),
             None
@@ -1047,5 +1083,10 @@ mod tests {
             None
         );
         assert_eq!(resolve_monospace_font_family(&mut fs, "Osaka"), None);
+        assert_eq!(resolve_monospace_font_family(&mut fs, "Webdings"), None);
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "GB18030 Bitmap"),
+            None
+        );
     }
 }

@@ -33,6 +33,17 @@ pub fn send_notification(title: String, body: String) {
     });
 }
 
+/// macOS 標準のシステムビープ音（NSBeep）を鳴らす
+pub fn beep() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn NSBeep();
+        }
+        unsafe { NSBeep() };
+    }
+}
+
 /// macOS 標準のシステムベル音（Glass）を非同期再生する
 pub fn play_system_bell() {
     thread::spawn(|| {
