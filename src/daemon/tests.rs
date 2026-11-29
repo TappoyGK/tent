@@ -588,3 +588,25 @@ fn test_client_spawn_protocol_roundtrip_carries_shell_and_scrollback() {
     trunc_shell.extend_from_slice(&p_shell);
     assert!(read_client_msg(&mut Cursor::new(&trunc_shell)).is_err());
 }
+
+#[test]
+fn test_spawn_failure_emits_exited_event() {
+    use std::sync::{Arc, Mutex};
+
+    use super::server::emit_spawn_failure_if_err;
+
+    let outbox = ClientOutbox::new(1024);
+    let mut st = DaemonState::new();
+    st.client_outbox = Some(outbox.clone());
+    let state = Arc::new(Mutex::new(st));
+
+    // 成功時は Exited を送らないこと
+    emit_spawn_failure_if_err(&state, 99, Ok(()));
+    assert!(outbox.drain_all().is_empty());
+
+    // 失敗時は Exited { pane_id } を送り、GUI 側で空ペインを閉じられること
+    emit_spawn_failure_if_err(&state, 99, Err(()));
+    let evs = outbox.drain_all();
+    assert_eq!(evs.len(), 1);
+    assert!(matches!(evs[0], DaemonEvent::Exited { pane_id: 99 }));
+}

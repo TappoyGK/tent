@@ -559,6 +559,18 @@ fn handle_client_connection(mut reader_stream: UnixStream, state: Arc<Mutex<Daem
     let _ = writer_handle.join();
 }
 
+pub(super) fn emit_spawn_failure_if_err(
+    state: &Arc<Mutex<DaemonState>>,
+    pane_id: PaneId,
+    result: Result<(), ()>,
+) {
+    if result.is_err()
+        && let Ok(mut st) = state.lock()
+    {
+        st.emit(DaemonEvent::Exited { pane_id });
+    }
+}
+
 fn spawn_daemon_pane(
     state: Arc<Mutex<DaemonState>>,
     pane_id: PaneId,
@@ -568,15 +580,30 @@ fn spawn_daemon_pane(
     shell: String,
     scrollback_bytes: usize,
 ) {
+    let res = try_spawn_daemon_pane(&state, pane_id, cols, rows, cwd, shell, scrollback_bytes);
+    emit_spawn_failure_if_err(&state, pane_id, res);
+}
+
+fn try_spawn_daemon_pane(
+    state: &Arc<Mutex<DaemonState>>,
+    pane_id: PaneId,
+    cols: u16,
+    rows: u16,
+    cwd: PathBuf,
+    shell: String,
+    scrollback_bytes: usize,
+) -> Result<(), ()> {
+    let terminal = new_daemon_terminal(cols, rows, scrollback_bytes).map_err(|_| ())?;
+
     let pty_system = native_pty_system();
-    let Ok(pair) = pty_system.openpty(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    }) else {
-        return;
-    };
+    let pair = pty_system
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|_| ())?;
 
     // GUI から受け取った shell が実行不可（削除された等）の場合も空ペインにせず既定シェルへフォールバックする
     let shell = crate::config::resolve_valid_shell_from(Some(&shell));
@@ -630,15 +657,17 @@ fn spawn_daemon_pane(
         cmd.arg("-l");
     }
 
-    let Ok(mut child) = pair.slave.spawn_command(cmd) else {
-        return;
-    };
+    let mut child = pair.slave.spawn_command(cmd).map_err(|_| ())?;
     let child_pid = child.process_id().map(|p| p as i32);
     let Ok(mut reader) = pair.master.try_clone_reader() else {
-        return;
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
     };
     let Ok(mut writer) = pair.master.take_writer() else {
-        return;
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
     };
 
     let (write_tx, write_rx) = mpsc::channel::<Vec<u8>>();
@@ -652,10 +681,6 @@ fn spawn_daemon_pane(
                 let _ = writer.flush();
             }
         });
-
-    let Ok(terminal) = new_daemon_terminal(cols, rows, scrollback_bytes) else {
-        return;
-    };
 
     {
         let mut st = state.lock().unwrap();
@@ -676,7 +701,7 @@ fn spawn_daemon_pane(
     }
 
     // 子プロセス wait 専用スレッド（ゾンビ防止＆終了通知）
-    let wait_state = Arc::clone(&state);
+    let wait_state = Arc::clone(state);
     let _ = thread::Builder::new()
         .name(format!("daemon-pty-wait-{pane_id}"))
         .spawn(move || {
@@ -689,7 +714,7 @@ fn spawn_daemon_pane(
         });
 
     // PTY 読み込みスレッド
-    let read_state = Arc::clone(&state);
+    let read_state = Arc::clone(state);
     let _ = thread::Builder::new()
         .name(format!("daemon-pty-r-{pane_id}"))
         .spawn(move || {
@@ -716,6 +741,8 @@ fn spawn_daemon_pane(
                 }
             }
         });
+
+    Ok(())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
