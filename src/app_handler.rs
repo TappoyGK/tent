@@ -101,6 +101,14 @@ impl ApplicationHandler for TentApp {
         self.sync_browsers();
         self.save_state();
         self.request_redraw_now();
+
+        let startup_warnings = crate::config::take_startup_warnings();
+        let log_path = crate::config::config_log_path();
+        if let Some((title, body)) =
+            crate::config::build_config_warning_dialog(&startup_warnings, &log_path)
+        {
+            macos::show_config_warning_dialog_async(title, body, log_path);
+        }
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {

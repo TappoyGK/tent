@@ -50,6 +50,15 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
     let last_hovered_clone = Arc::clone(&last_hovered_view);
 
     let block = RcBlock::new(move |event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
+        // モーダルダイアログ（NSAlert 等）表示中はクリックやショートカットを横取りせず AppKit へそのまま渡す
+        if let Some(mtm) = MainThreadMarker::new()
+            && objc2_app_kit::NSApplication::sharedApplication(mtm)
+                .modalWindow()
+                .is_some()
+        {
+            return event_ptr.as_ptr();
+        }
+
         let event = unsafe { event_ptr.as_ref() };
         let ev_type = event.r#type();
 
