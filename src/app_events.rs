@@ -100,10 +100,13 @@ impl TentApp {
                     && self.search.is_none()
                 {
                     let needs_focus = self.workspace.as_ref().is_some_and(|ws| {
-                        ws.pane_at(px, py).is_some_and(|(pid, _)| {
-                            !ws.active_slot_ref().is_pane_collapsed(pid)
-                                && ws.active_slot_ref().active_focused_pane() != Some(pid)
-                        })
+                        let slot = ws.active_slot_ref();
+                        // 最小化ペインを一時展開中はマウス移動だけでフォーカスを奪って閉じない
+                        !slot.is_focused_pane_minimized()
+                            && ws.pane_at(px, py).is_some_and(|(pid, _)| {
+                                !slot.is_pane_collapsed(pid)
+                                    && slot.active_focused_pane() != Some(pid)
+                            })
                     });
                     if needs_focus {
                         if let Some(ws) = self.workspace.as_mut() {
@@ -397,9 +400,16 @@ impl TentApp {
                             }
                             return;
                         }
+                        let prev_focused = self
+                            .workspace
+                            .as_ref()
+                            .and_then(|ws| ws.active_slot_ref().active_focused_pane());
                         if let Some(ws) = self.workspace.as_mut()
                             && let Some((pid, prect)) = ws.focus_pane_at(px, py)
                         {
+                            if prev_focused != Some(pid) {
+                                self.sync_browsers();
+                            }
                             if self
                                 .search
                                 .as_ref()

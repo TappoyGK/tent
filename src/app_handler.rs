@@ -140,6 +140,7 @@ impl ApplicationHandler for TentApp {
                 if let Some(ws) = self.workspace.as_mut()
                     && ws.focus_pane_at(px, py).is_some()
                 {
+                    self.sync_browsers();
                     changed = true;
                 }
                 if self.url_bar_edit.is_some() {
@@ -164,9 +165,11 @@ impl ApplicationHandler for TentApp {
                     return;
                 }
                 let needs_focus = self.workspace.as_ref().is_some_and(|ws| {
-                    ws.pane_at(px, py).is_some_and(|(pid, _)| {
-                        ws.active_slot_ref().active_focused_pane() != Some(pid)
-                    })
+                    let slot = ws.active_slot_ref();
+                    !slot.is_focused_pane_minimized()
+                        && ws.pane_at(px, py).is_some_and(|(pid, _)| {
+                            !slot.is_pane_collapsed(pid) && slot.active_focused_pane() != Some(pid)
+                        })
                 });
                 if needs_focus {
                     if let Some(ws) = self.workspace.as_mut() {
