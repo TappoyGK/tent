@@ -14,6 +14,15 @@ pub(super) enum ClientMsg {
         cols: u16,
         rows: u16,
         cwd: String,
+        shell: String,
+        scrollback_bytes: u64,
+    },
+    /// v5 以前の旧デーモン接続中に使う旧形式の Spawn（cwd が壊れないよう互換維持）
+    SpawnLegacy {
+        pane_id: PaneId,
+        cols: u16,
+        rows: u16,
+        cwd: String,
     },
     Input {
         pane_id: PaneId,
@@ -98,6 +107,27 @@ pub(super) fn write_client_msg(w: &mut impl Write, msg: &ClientMsg) -> io::Resul
             cols,
             rows,
             cwd,
+            shell,
+            scrollback_bytes,
+        } => {
+            let cwd_b = cwd.as_bytes();
+            let shell_b = shell.as_bytes();
+            let mut p = Vec::with_capacity(8 + 2 + 2 + 8 + 4 + cwd_b.len() + 4 + shell_b.len());
+            p.extend_from_slice(&pane_id.to_le_bytes());
+            p.extend_from_slice(&cols.to_le_bytes());
+            p.extend_from_slice(&rows.to_le_bytes());
+            p.extend_from_slice(&scrollback_bytes.to_le_bytes());
+            p.extend_from_slice(&(cwd_b.len() as u32).to_le_bytes());
+            p.extend_from_slice(cwd_b);
+            p.extend_from_slice(&(shell_b.len() as u32).to_le_bytes());
+            p.extend_from_slice(shell_b);
+            write_frame(w, TAG_SPAWN, &p)
+        }
+        ClientMsg::SpawnLegacy {
+            pane_id,
+            cols,
+            rows,
+            cwd,
         } => {
             let cwd_b = cwd.as_bytes();
             let mut p = Vec::with_capacity(8 + 2 + 2 + cwd_b.len());
@@ -145,16 +175,44 @@ pub(super) fn read_client_msg(r: &mut impl Read) -> io::Result<ClientMsg> {
     let (tag, p) = read_frame(r)?;
     match tag {
         TAG_HELLO => Ok(ClientMsg::Hello),
-        TAG_SPAWN if p.len() >= 12 => {
+        TAG_SPAWN if p.len() >= 28 => {
             let pane_id = u64::from_le_bytes(p[0..8].try_into().unwrap());
             let cols = u16::from_le_bytes(p[8..10].try_into().unwrap());
             let rows = u16::from_le_bytes(p[10..12].try_into().unwrap());
-            let cwd = String::from_utf8_lossy(&p[12..]).into_owned();
+            let scrollback_bytes = u64::from_le_bytes(p[12..20].try_into().unwrap());
+            let cwd_len = u32::from_le_bytes(p[20..24].try_into().unwrap()) as usize;
+            let cwd_end = 24usize
+                .checked_add(cwd_len)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid spawn cwd"))?;
+            let shell_len_end = cwd_end
+                .checked_add(4)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid spawn shell"))?;
+            if shell_len_end > p.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated spawn cwd",
+                ));
+            }
+            let cwd = String::from_utf8_lossy(&p[24..cwd_end]).into_owned();
+            let shell_len =
+                u32::from_le_bytes(p[cwd_end..shell_len_end].try_into().unwrap()) as usize;
+            let shell_end = shell_len_end
+                .checked_add(shell_len)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid spawn shell"))?;
+            if shell_end > p.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated spawn shell",
+                ));
+            }
+            let shell = String::from_utf8_lossy(&p[shell_len_end..shell_end]).into_owned();
             Ok(ClientMsg::Spawn {
                 pane_id,
                 cols,
                 rows,
                 cwd,
+                shell,
+                scrollback_bytes,
             })
         }
         TAG_INPUT if p.len() >= 8 => {

@@ -127,13 +127,38 @@ impl DaemonClient {
         })
     }
 
-    pub fn spawn_pane(&self, pane_id: PaneId, cols: u16, rows: u16, cwd: &Path) {
-        let _ = self.cmd_tx.send(ClientMsg::Spawn {
-            pane_id,
-            cols,
-            rows,
-            cwd: cwd.to_string_lossy().into_owned(),
-        });
+    pub fn supports_spawn_config(&self) -> bool {
+        self.server_version >= 6
+    }
+
+    pub fn spawn_pane(
+        &self,
+        pane_id: PaneId,
+        cols: u16,
+        rows: u16,
+        cwd: &Path,
+        shell: &str,
+        scrollback_bytes: usize,
+    ) {
+        let cwd = cwd.to_string_lossy().into_owned();
+        let msg = if self.supports_spawn_config() {
+            ClientMsg::Spawn {
+                pane_id,
+                cols,
+                rows,
+                cwd,
+                shell: shell.to_string(),
+                scrollback_bytes: scrollback_bytes as u64,
+            }
+        } else {
+            ClientMsg::SpawnLegacy {
+                pane_id,
+                cols,
+                rows,
+                cwd,
+            }
+        };
+        let _ = self.cmd_tx.send(msg);
     }
 
     pub fn send_input(&self, pane_id: PaneId, data: Vec<u8>) {

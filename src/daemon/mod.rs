@@ -14,7 +14,7 @@ pub use client::{DaemonClient, send_hook_event, stop_running_daemon};
 pub use server::run_daemon_server;
 
 /// デーモン通信プロトコルバージョン（スナップショット形式やメッセージ仕様変更時にインクリメント）
-pub const DAEMON_PROTOCOL_VERSION: u32 = 5;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 6;
 
 /// 特別監視対象の AI エージェント種別
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

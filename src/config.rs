@@ -12,30 +12,19 @@ pub const MAX_FONT_SIZE_PT: f32 = 36.0;
 pub const FONT_SIZE_STEP_PT: f32 = 1.0;
 /// 既定のスクロールバック上限（バイト数: 1 MiB）
 pub const DEFAULT_SCROLLBACK_BYTES: usize = 1_000_000;
-const MIN_SCROLLBACK_BYTES: usize = 1_000;
-const MAX_SCROLLBACK_BYTES: usize = 10_000_000;
+pub const MIN_SCROLLBACK_BYTES: usize = 1_000;
+pub const MAX_SCROLLBACK_BYTES: usize = 10_000_000;
 #[cfg(not(test))]
 const MAX_CONFIG_LOG_BYTES: u64 = 64 * 1024;
 
 #[cfg(not(test))]
-static SILENCE_CONFIG_LOG_FILE: AtomicBool = AtomicBool::new(false);
-#[cfg(not(test))]
 static CONFIG_LOG_ROTATED: AtomicBool = AtomicBool::new(false);
-
-/// デーモンプロセスなど、GUI と重複して `config.log` へ書き出す必要がない場合にファイル出力を抑止する
-pub fn silence_config_log_file() {
-    #[cfg(not(test))]
-    SILENCE_CONFIG_LOG_FILE.store(true, Ordering::Relaxed);
-}
 
 /// 設定・起動時の警告を標準エラーおよびログファイル（`~/Library/Logs/TenT/config.log`）へ記録する
 pub fn log_config_warning(msg: &str) {
     eprintln!("{msg}");
     #[cfg(not(test))]
     {
-        if SILENCE_CONFIG_LOG_FILE.load(Ordering::Relaxed) {
-            return;
-        }
         use std::io::Write;
         let log_path = config_log_path();
         if let Some(parent) = log_path.parent() {
@@ -264,11 +253,14 @@ impl AppConfig {
         cfg
     }
 
-    /// 設定されたシェルを検証・解決して実行可能なパスを返す。
+    /// 設定されたシェルを検証・解決して実行可能な絶対パスを返す（プロセス内で 1 回のみ解決・キャッシュする）。
     /// 絶対パス・`~` 展開・`PATH`（および Homebrew 等の標準パス）検索に対応し、
     /// 実行不可や引数付き文字列は拒否して `$SHELL` → `/bin/zsh` へフォールバックする。
-    pub fn resolve_valid_shell(&self) -> String {
-        resolve_valid_shell_from(self.shell.as_deref())
+    pub fn resolved_shell(&self) -> &'static str {
+        static RESOLVED_SHELL: OnceLock<String> = OnceLock::new();
+        RESOLVED_SHELL
+            .get_or_init(|| resolve_valid_shell_from(self.shell.as_deref()))
+            .as_str()
     }
 }
 
@@ -377,7 +369,7 @@ pub fn resolve_valid_shell_from(configured: Option<&str>) -> String {
             return found;
         }
         log_config_warning(&format!(
-            "TenT: configured shell `{spec}` not found or not executable, falling back to default shell (changes take effect after restarting the daemon)"
+            "TenT: configured shell `{spec}` not found or not executable, falling back to default shell"
         ));
     }
     if let Ok(env_shell) = std::env::var("SHELL")

@@ -198,7 +198,16 @@ impl TerminalPane {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let cols = cols.max(10);
         let rows = rows.max(4);
-        daemon.spawn_pane(pane_id, cols, rows, &initial_cwd);
+        let cfg = crate::config::AppConfig::current();
+        let shell = cfg.resolved_shell();
+        daemon.spawn_pane(
+            pane_id,
+            cols,
+            rows,
+            &initial_cwd,
+            shell,
+            cfg.scrollback_bytes,
+        );
 
         let terminal = Self::new_vt(cols, rows)?;
         let folder_name = extract_folder_name(&initial_cwd);
