@@ -72,7 +72,9 @@ pub fn show_config_warning_dialog_async(title: String, body: String, log_path: P
         alert.addButtonWithTitle(&NSString::from_str("ログを開く"));
         let resp = alert.runModal();
         if resp == NSAlertSecondButtonReturn {
-            let _ = Command::new("open").arg(&log_path).spawn();
+            thread::spawn(move || {
+                let _ = Command::new("open").arg(&log_path).status();
+            });
         }
     });
     unsafe {
