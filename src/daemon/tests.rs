@@ -46,7 +46,14 @@ fn test_daemon_spawn_detach_and_reconnect_replay() {
     assert_eq!(sock_mode, 0o600, "daemon socket should be owner-only 0600");
 
     // ペイン起動＆コマンド実行
-    first.client.spawn_pane(10, 80, 24, &dir);
+    first.client.spawn_pane(
+        10,
+        80,
+        24,
+        &dir,
+        "/bin/sh",
+        crate::config::DEFAULT_SCROLLBACK_BYTES,
+    );
     thread::sleep(Duration::from_millis(200));
     first
         .client
@@ -238,7 +245,7 @@ fn plain_text(terminal: &Terminal) -> String {
 fn test_snapshot_vt_preserves_modes_after_256kb_output() {
     use ghostty_vt::terminal::Mode;
 
-    let mut src = new_daemon_terminal(80, 24).unwrap();
+    let mut src = new_daemon_terminal(80, 24, crate::config::DEFAULT_SCROLLBACK_BYTES).unwrap();
 
     // 代替画面・ブラケットペースト・SGRマウスを有効化したあと 300KB 以上出力
     src.vt_write(b"\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1006h");
@@ -265,7 +272,7 @@ fn test_snapshot_vt_preserves_modes_after_256kb_output() {
 
 #[test]
 fn test_snapshot_preserves_primary_screen_while_in_alt_screen() {
-    let mut src = new_daemon_terminal(80, 24).unwrap();
+    let mut src = new_daemon_terminal(80, 24, crate::config::DEFAULT_SCROLLBACK_BYTES).unwrap();
     src.vt_write(b"PRIMARY_MARKER\r\n");
     src.vt_write(b"\x1b[?1049hALT_TUI_MARKER");
 
@@ -290,7 +297,7 @@ fn test_snapshot_preserves_primary_screen_while_in_alt_screen() {
 fn test_snapshot_preserves_incomplete_escape_sequence() {
     use ghostty_vt::terminal::Mode;
 
-    let mut src = new_daemon_terminal(80, 24).unwrap();
+    let mut src = new_daemon_terminal(80, 24, crate::config::DEFAULT_SCROLLBACK_BYTES).unwrap();
     // CSI シーケンスの途中でスナップショットを取得
     src.vt_write(b"\x1b[?2004");
     assert!(!src.mode(Mode::BRACKETED_PASTE).unwrap_or(false));
@@ -329,4 +336,277 @@ fn test_normalize_post_handshake_event_converts_legacy_replay_to_resync() {
     // 現行 v3 デーモンからの Replay はそのまま（Resync へ誤変換しない）
     let kept = normalize_post_handshake_event(DaemonEvent::Replay(rp), 3);
     assert!(matches!(kept, DaemonEvent::Replay(r) if r.pane_id == 5));
+}
+
+#[test]
+fn test_build_shell_integration_launch_for_zsh_bash_fish() {
+    use super::server::{
+        build_shell_integration_launch, configure_bash_version_command, detect_bash_major_version,
+    };
+
+    // macOS 標準の /bin/bash が存在する環境では、BASH_ENV / ENV / 日本語ロケールが設定されていても
+    // 利用者スクリプトを実行せず数値のメジャーバージョンだけを取得できること
+    if std::path::Path::new("/bin/bash").is_file() {
+        assert!(detect_bash_major_version("/bin/bash").is_some());
+
+        let tmp = std::env::temp_dir().join(format!("tent-benv-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let marker = tmp.join("ran");
+        let benv = tmp.join("benv.sh");
+        let _ = std::fs::remove_file(&marker);
+        std::fs::write(
+            &benv,
+            format!("echo RAN > \"{}\"\necho noisy\n", marker.display()),
+        )
+        .unwrap();
+
+        let mut cmd = std::process::Command::new("/bin/bash");
+        cmd.env("BASH_ENV", &benv)
+            .env("ENV", &benv)
+            .env("LANG", "ja_JP.UTF-8")
+            .env("LC_ALL", "ja_JP.UTF-8");
+        configure_bash_version_command(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert!(out.status.success());
+        assert!(
+            !marker.exists(),
+            "BASH_ENV script must not be executed during version detection"
+        );
+        let major = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u32>()
+            .ok();
+        assert!(major.is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    let res_dir = ghostty_vt::shell_integration::resources_dir().unwrap();
+
+    // zsh: `-l` のまま既存 ZDOTDIR を退避しつつ shell-integration/zsh を注入
+    let zsh = build_shell_integration_launch(
+        "/bin/zsh",
+        &res_dir,
+        Some("/custom/zdot"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(zsh.args, vec!["-l"]);
+    assert!(
+        zsh.envs
+            .iter()
+            .any(|(k, v)| k == "GHOSTTY_ZSH_ZDOTDIR" && v == "/custom/zdot")
+    );
+    assert!(
+        zsh.envs
+            .iter()
+            .any(|(k, v)| k == "ZDOTDIR" && v.ends_with("shell-integration/zsh"))
+    );
+
+    // bash 5.x: `--posix` が `-l` より前に配置され、GHOSTTY_BASH_INJECT=1 + 既存 ENV 退避 + ENV=ghostty.bash
+    let bash5 = build_shell_integration_launch(
+        "/opt/homebrew/bin/bash",
+        &res_dir,
+        None,
+        Some("/my/env"),
+        None,
+        Some(5),
+    );
+    assert_eq!(bash5.args, vec!["--posix", "-l"]);
+    assert!(
+        bash5
+            .envs
+            .iter()
+            .any(|(k, v)| k == "GHOSTTY_BASH_INJECT" && v == "1")
+    );
+    assert!(
+        bash5
+            .envs
+            .iter()
+            .any(|(k, v)| k == "GHOSTTY_BASH_ENV" && v == "/my/env")
+    );
+    assert!(
+        bash5
+            .envs
+            .iter()
+            .any(|(k, v)| k == "ENV" && v.ends_with("shell-integration/bash/ghostty.bash"))
+    );
+
+    // bash 3.2 (macOS 標準): 未対応のため注入せず通常の `-l` のみで起動すること
+    let bash3 =
+        build_shell_integration_launch("/bin/bash", &res_dir, None, Some("/my/env"), None, Some(3));
+    assert_eq!(bash3.args, vec!["-l"]);
+    assert!(!bash3.envs.iter().any(|(k, _)| k == "GHOSTTY_BASH_INJECT"));
+    assert!(!bash3.envs.iter().any(|(k, _)| k == "ENV"));
+
+    // fish: `-l` のまま XDG_DATA_DIRS の先頭に shell-integration/fish を連結
+    let fish = build_shell_integration_launch(
+        "/opt/homebrew/bin/fish",
+        &res_dir,
+        None,
+        None,
+        Some("/usr/share"),
+        None,
+    );
+    assert_eq!(fish.args, vec!["-l"]);
+    assert!(fish.envs.iter().any(|(k, v)| {
+        k == "XDG_DATA_DIRS" && v.contains("shell-integration/fish:") && v.ends_with(":/usr/share")
+    }));
+}
+
+#[test]
+fn test_hook_event_and_ai_tool_list_protocol_roundtrip() {
+    use std::io::Cursor;
+
+    use super::protocol::{
+        ClientMsg, read_client_msg, read_daemon_event, write_client_msg, write_daemon_event,
+    };
+    use super::{AiHookState, AiTool, DaemonEvent};
+
+    // ClientMsg::HookEvent 往復
+    let mut buf = Vec::new();
+    write_client_msg(
+        &mut buf,
+        &ClientMsg::HookEvent {
+            pane_id: 42,
+            state: AiHookState::Working,
+            tool: Some(AiTool::Claude),
+        },
+    )
+    .unwrap();
+    let decoded_client = read_client_msg(&mut Cursor::new(&buf)).unwrap();
+    assert!(matches!(
+        decoded_client,
+        ClientMsg::HookEvent {
+            pane_id: 42,
+            state: AiHookState::Working,
+            tool: Some(AiTool::Claude)
+        }
+    ));
+
+    // DaemonEvent::HookEvent & AiToolList 往復
+    let mut ev_buf = Vec::new();
+    write_daemon_event(
+        &mut ev_buf,
+        &DaemonEvent::HookEvent {
+            pane_id: 7,
+            state: AiHookState::Waiting,
+            tool: Some(AiTool::Agy),
+        },
+    )
+    .unwrap();
+    write_daemon_event(
+        &mut ev_buf,
+        &DaemonEvent::AiToolList(vec![(1, Some(AiTool::Codex)), (2, None)]),
+    )
+    .unwrap();
+
+    let mut cursor = Cursor::new(&ev_buf);
+    let ev1 = read_daemon_event(&mut cursor).unwrap();
+    assert!(matches!(
+        ev1,
+        DaemonEvent::HookEvent {
+            pane_id: 7,
+            state: AiHookState::Waiting,
+            tool: Some(AiTool::Agy)
+        }
+    ));
+    let ev2 = read_daemon_event(&mut cursor).unwrap();
+    assert!(matches!(
+        ev2,
+        DaemonEvent::AiToolList(ref list)
+            if list.as_slice() == [(1, Some(AiTool::Codex)), (2, None)]
+    ));
+}
+
+#[test]
+fn test_client_spawn_protocol_roundtrip_carries_shell_and_scrollback() {
+    use super::protocol::{ClientMsg, read_client_msg, write_client_msg};
+    use std::io::Cursor;
+
+    let mut buf = Vec::new();
+    write_client_msg(
+        &mut buf,
+        &ClientMsg::Spawn {
+            pane_id: 42,
+            cols: 120,
+            rows: 40,
+            cwd: "/Users/tappoy/日本語パス".to_string(),
+            shell: "/opt/homebrew/bin/fish".to_string(),
+            scrollback_bytes: 2_500_000,
+        },
+    )
+    .unwrap();
+
+    let mut cursor = Cursor::new(&buf);
+    let decoded = read_client_msg(&mut cursor).unwrap();
+    assert!(matches!(
+        decoded,
+        ClientMsg::Spawn {
+            pane_id: 42,
+            cols: 120,
+            rows: 40,
+            ref cwd,
+            ref shell,
+            scrollback_bytes: 2_500_000,
+        } if cwd == "/Users/tappoy/日本語パス" && shell == "/opt/homebrew/bin/fish"
+    ));
+
+    // 旧プロトコル形式（v5 以前）の SpawnLegacy が旧バイナリ形式（12B ヘッダ + cwd）で書き出されること
+    let mut legacy_buf = Vec::new();
+    write_client_msg(
+        &mut legacy_buf,
+        &ClientMsg::SpawnLegacy {
+            pane_id: 7,
+            cols: 80,
+            rows: 24,
+            cwd: "/Users/tappoy/proj/myterm".to_string(),
+        },
+    )
+    .unwrap();
+    // 5B フレームヘッダ + 12B (pane_id/cols/rows) + cwd バイト列
+    assert_eq!(&legacy_buf[17..], b"/Users/tappoy/proj/myterm");
+    // 現実的な長さの旧形式フレームは v6 パーサではエラーとして拒否されること
+    let mut legacy_cursor = Cursor::new(&legacy_buf);
+    assert!(read_client_msg(&mut legacy_cursor).is_err());
+
+    // truncated spawn cwd / truncated spawn shell の各エラー経路も拒否されること
+    let mut trunc_cwd = Vec::new();
+    trunc_cwd.push(0x02);
+    trunc_cwd.extend_from_slice(&28u32.to_le_bytes());
+    let mut p_cwd = vec![0u8; 28];
+    p_cwd[20..24].copy_from_slice(&100u32.to_le_bytes()); // cwd_len = 100 > 残り
+    trunc_cwd.extend_from_slice(&p_cwd);
+    assert!(read_client_msg(&mut Cursor::new(&trunc_cwd)).is_err());
+
+    let mut trunc_shell = Vec::new();
+    trunc_shell.push(0x02);
+    trunc_shell.extend_from_slice(&28u32.to_le_bytes());
+    let mut p_shell = vec![0u8; 28];
+    p_shell[24..28].copy_from_slice(&50u32.to_le_bytes()); // cwd_len = 0, shell_len = 50 > 残り
+    trunc_shell.extend_from_slice(&p_shell);
+    assert!(read_client_msg(&mut Cursor::new(&trunc_shell)).is_err());
+}
+
+#[test]
+fn test_spawn_failure_emits_exited_event() {
+    use std::sync::{Arc, Mutex};
+
+    use super::server::emit_spawn_failure_if_err;
+
+    let outbox = ClientOutbox::new(1024);
+    let mut st = DaemonState::new();
+    st.client_outbox = Some(outbox.clone());
+    let state = Arc::new(Mutex::new(st));
+
+    // 成功時は Exited を送らないこと
+    emit_spawn_failure_if_err(&state, 99, Ok(()));
+    assert!(outbox.drain_all().is_empty());
+
+    // 失敗時は Exited { pane_id } を送り、GUI 側で空ペインを閉じられること
+    emit_spawn_failure_if_err(&state, 99, Err(()));
+    let evs = outbox.drain_all();
+    assert_eq!(evs.len(), 1);
+    assert!(matches!(evs[0], DaemonEvent::Exited { pane_id: 99 }));
 }

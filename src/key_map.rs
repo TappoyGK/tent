@@ -1,8 +1,7 @@
 use ghostty_vt::Terminal;
 use ghostty_vt::key::{Action, Encoder, Event as VtKeyEvent, Key as VtKey, Mods, OptionAsAlt};
-use winit::event::{ElementState, KeyEvent};
-use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
-use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+
+use crate::platform::{ElementState, Key, KeyCode, KeyEvent, ModifiersState, PhysicalKey};
 
 /// ペインフォーカス移動方向
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,16 +24,22 @@ pub enum AppShortcut {
     SplitHorizontal, // Cmd+Shift+D (上下分割: iTerm2互換)
     ClosePane,       // Cmd+W
     FocusPane(FocusDir),
-    ToggleBrowser,  // Cmd+B (スロットのターミナル⇔ブラウザ切替)
-    SplitBrowser,   // Cmd+Shift+B (ブラウザペインを左右分割で追加)
-    FocusUrlBar,    // Cmd+L (URLバーにフォーカス)
-    ReloadBrowser,  // Cmd+R (ブラウザ再読み込み)
-    BrowserBack,    // Cmd+Left / スワイプ戻る
-    BrowserForward, // Cmd+Right / スワイプ進む
-    RestartApp,     // Cmd+Opt+R (TenT 本体再起動)
-    ToggleHelp,     // Cmd+/ / Cmd+? (ショートカットヘルプ)
-    Copy,           // Cmd+C
-    Paste,          // Cmd+V
+    ResizePane(FocusDir), // Cmd+Ctrl+Arrow (分割ペイン境界リサイズ)
+    ToggleBrowser,        // Cmd+B (スロットのターミナル⇔ブラウザ切替)
+    SplitBrowser,         // Cmd+Shift+B (ブラウザペインを左右分割で追加)
+    FocusUrlBar,          // Cmd+L (URLバーにフォーカス)
+    ReloadBrowser,        // Cmd+R (ブラウザ再読み込み)
+    BrowserBack,          // Cmd+Left / スワイプ戻る
+    BrowserForward,       // Cmd+Right / スワイプ進む
+    RestartApp,           // Cmd+Opt+R (TenT 本体再起動)
+    ToggleHelp,           // Cmd+/ / Cmd+? (ショートカットヘルプ)
+    Copy,                 // Cmd+C
+    Paste,                // Cmd+V
+    ClearScreen,          // Cmd+K (画面・スクロールバッククリア)
+    Find,                 // Cmd+F (ペイン内検索)
+    FontSizeIncrease,     // Cmd++ / Cmd+= (フォントサイズ拡大)
+    FontSizeDecrease,     // Cmd+- (フォントサイズ縮小)
+    FontSizeReset,        // Cmd+Shift+0 / Cmd+Opt+0 (フォントサイズ初期化)
 }
 
 /// Cmd+1..9/0、Cmd+Opt+1/2、Cmd+\、iTerm2互換ペイン操作、ブラウザ操作、Cmd+C/V を判定する
@@ -42,18 +47,36 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
     if event.state != ElementState::Pressed {
         return None;
     }
-    if !mods.super_key() || mods.control_key() {
+    if !mods.super_key() {
         return None;
     }
     let PhysicalKey::Code(code) = event.physical_key else {
         return None;
     };
 
+    if mods.control_key() {
+        if mods.shift_key() || mods.alt_key() {
+            return None;
+        }
+        return match code {
+            KeyCode::ArrowLeft => Some(AppShortcut::ResizePane(FocusDir::Left)),
+            KeyCode::ArrowRight => Some(AppShortcut::ResizePane(FocusDir::Right)),
+            KeyCode::ArrowUp => Some(AppShortcut::ResizePane(FocusDir::Up)),
+            KeyCode::ArrowDown => Some(AppShortcut::ResizePane(FocusDir::Down)),
+            _ => None,
+        };
+    }
+
     if mods.shift_key() && !mods.alt_key() {
+        // US/JIS どちらの配列でも文字ベースで Cmd++ / Cmd+= を確実に判定する
+        if matches!(&event.logical_key, Key::Character(c) if c == "+" || c == "=") {
+            return Some(AppShortcut::FontSizeIncrease);
+        }
         return match code {
             KeyCode::KeyD => Some(AppShortcut::SplitHorizontal),
             KeyCode::KeyB => Some(AppShortcut::SplitBrowser),
             KeyCode::Slash => Some(AppShortcut::ToggleHelp),
+            KeyCode::Digit0 => Some(AppShortcut::FontSizeReset),
             _ => None,
         };
     }
@@ -62,6 +85,7 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         return match code {
             KeyCode::Digit1 => Some(AppShortcut::ToggleCol(0)),
             KeyCode::Digit2 => Some(AppShortcut::ToggleCol(1)),
+            KeyCode::Digit0 => Some(AppShortcut::FontSizeReset),
             KeyCode::KeyR => Some(AppShortcut::RestartApp),
             KeyCode::ArrowLeft => Some(AppShortcut::FocusPane(FocusDir::Left)),
             KeyCode::ArrowRight => Some(AppShortcut::FocusPane(FocusDir::Right)),
@@ -73,6 +97,16 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
 
     if mods.shift_key() || mods.alt_key() {
         return None;
+    }
+
+    // US/JIS 配列の差異を吸収するため、拡大・縮小は文字（=/+ / -）で判定する
+    if let Key::Character(c) = &event.logical_key {
+        if c == "=" || c == "+" {
+            return Some(AppShortcut::FontSizeIncrease);
+        }
+        if c == "-" {
+            return Some(AppShortcut::FontSizeDecrease);
+        }
     }
 
     match code {
@@ -99,11 +133,13 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         KeyCode::BracketRight => Some(AppShortcut::FocusPane(FocusDir::Next)),
         KeyCode::KeyC => Some(AppShortcut::Copy),
         KeyCode::KeyV => Some(AppShortcut::Paste),
+        KeyCode::KeyK => Some(AppShortcut::ClearScreen),
+        KeyCode::KeyF => Some(AppShortcut::Find),
         _ => None,
     }
 }
 
-/// winit の KeyEvent に依存しない純粋なキー入力情報（ユニットテスト可能）
+/// プラットフォームの KeyEvent に依存しない純粋なキー入力情報（ユニットテスト可能）
 pub struct KeyInput<'a> {
     pub action: Action,
     pub key: VtKey,
@@ -114,7 +150,7 @@ pub struct KeyInput<'a> {
     pub text: Option<&'a str>,
 }
 
-/// winit のキーイベントを ghostty_vt::key::Encoder でエスケープシーケンスに変換する
+/// プラットフォームのキーイベントを ghostty_vt::key::Encoder でエスケープシーケンスに変換する
 pub fn encode_key_event(
     encoder: &mut Encoder,
     terminal: &Terminal,
@@ -132,12 +168,9 @@ pub fn encode_key_event(
         ElementState::Released => return Vec::new(),
     };
 
-    let unshifted_char = match event.key_without_modifiers() {
-        Key::Character(ref s) => s.chars().next(),
-        _ => None,
-    };
+    let unshifted_char = event.unshifted_char;
 
-    // winit の logical_key は macOS の charactersIgnoringModifiers に由来するため、
+    // logical_key は macOS の charactersIgnoringModifiers に由来するため、
     // Ctrl/Option 併用時でも現在のOSキーボード配列（JIS/US等）における Shift 適用後文字を保持する
     let shifted_char = if mods.shift_key() {
         match &event.logical_key {
@@ -401,7 +434,6 @@ fn map_physical_key(key: PhysicalKey) -> VtKey {
         KeyCode::AltRight => VtKey::AltRight,
         KeyCode::Backspace => VtKey::Backspace,
         KeyCode::CapsLock => VtKey::CapsLock,
-        KeyCode::ContextMenu => VtKey::ContextMenu,
         KeyCode::ControlLeft => VtKey::ControlLeft,
         KeyCode::ControlRight => VtKey::ControlRight,
         KeyCode::Enter => VtKey::Enter,
@@ -435,7 +467,6 @@ fn map_physical_key(key: PhysicalKey) -> VtKey {
         KeyCode::F11 => VtKey::F11,
         KeyCode::F12 => VtKey::F12,
         KeyCode::NumpadEnter => VtKey::NumpadEnter,
-        _ => VtKey::Unidentified,
     }
 }
 
