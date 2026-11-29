@@ -56,8 +56,38 @@ cargo test
 | `Cmd+C` / `Cmd+V` | コピー / ペースト |
 | `Cmd+F` | ペイン内検索（ターミナル・内蔵ブラウザ両対応、`Enter` / `Shift+Enter` / `Cmd+G` / `Cmd+Shift+G` / `Esc`） |
 | `Cmd+K` | 画面・スクロールバックをクリア |
+| `Cmd+=` / `Cmd+-` | フォーカス中ペインのフォントサイズ拡大 / 縮小（`Cmd++` / テンキー `+/-` 対応） |
+| `Cmd+Shift+0` / `Cmd+Opt+0` | フォーカス中ペインのフォントサイズを既定値へ初期化 |
 | `Cmd+Opt+R` | TenT 本体再起動（デーモン上のセッションは維持） |
 | `Cmd+/` / `Cmd+?` | ショートカットヘルプ表示 |
+
+## 設定ファイル（`config.toml`）
+
+起動時に以下のパスから設定ファイルを読み込みます（ファイルが存在しない場合や未指定項目は既定値を使用します）。
+
+1. `~/Library/Application Support/TenT/config.toml`
+2. `~/.config/tent/config.toml`（上記が存在しない場合のフォールバック）
+
+```toml
+[font]
+family = "Menlo"          # 等幅フォント名（ターミナルペイン本体・IME プリエディットに適用）
+size = 13.5               # 既定フォントサイズ（pt、範囲: 8.0 〜 36.0）
+
+[colors]
+theme = "nord"            # プリセット: "default" / "nord" / "dracula" / "tokyo-night" / "solarized-dark" / "gruvbox-dark"
+# background = "#10141c"  # 任意で 6 桁 HEX 個別上書きが可能（ターミナルペイン本体に適用）
+# foreground = "#d8dee9"
+# cursor = "#88c0d0"
+
+[terminal]
+shell = "/bin/zsh"        # 新規ペイン起動時のシェル（未設定時は $SHELL → /bin/zsh）
+scrollback_bytes = 1000000 # スクロールバック上限（バイト数、既定: 1,000,000 ≒ 約 1MB）
+```
+
+> [!NOTE]
+> - `Cmd+=` / `Cmd+-` によるフォントサイズ変更はフォーカス中のターミナルペイン単位で動作し、セッション終了時にはリセットされます（永続的な既定サイズは `[font] size` で設定します）。
+> - `[colors]` と `[font] family` はターミナルペイン本体と IME プリエディットに適用されます（サイドバーやステータスバー等の UI クロームは固定テーマです）。
+> - `[terminal]`（`shell` / `scrollback_bytes`）の変更を反映するには、常駐 PTY デーモンの再起動が必要です。
 
 ## 構成
 

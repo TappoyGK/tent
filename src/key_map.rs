@@ -68,14 +68,14 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
     }
 
     if mods.shift_key() && !mods.alt_key() {
-        if matches!(&event.logical_key, Key::Character(c) if c == "+") {
+        // US/JIS どちらの配列でも文字ベースで Cmd++ / Cmd+= を確実に判定する
+        if matches!(&event.logical_key, Key::Character(c) if c == "+" || c == "=") {
             return Some(AppShortcut::FontSizeIncrease);
         }
         return match code {
             KeyCode::KeyD => Some(AppShortcut::SplitHorizontal),
             KeyCode::KeyB => Some(AppShortcut::SplitBrowser),
             KeyCode::Slash => Some(AppShortcut::ToggleHelp),
-            KeyCode::Equal => Some(AppShortcut::FontSizeIncrease),
             KeyCode::Digit0 => Some(AppShortcut::FontSizeReset),
             _ => None,
         };
@@ -97,6 +97,16 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
 
     if mods.shift_key() || mods.alt_key() {
         return None;
+    }
+
+    // US/JIS 配列の差異を吸収するため、拡大・縮小は文字（=/+ / -）で判定する
+    if let Key::Character(c) = &event.logical_key {
+        if c == "=" || c == "+" {
+            return Some(AppShortcut::FontSizeIncrease);
+        }
+        if c == "-" {
+            return Some(AppShortcut::FontSizeDecrease);
+        }
     }
 
     match code {
@@ -125,8 +135,6 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         KeyCode::KeyV => Some(AppShortcut::Paste),
         KeyCode::KeyK => Some(AppShortcut::ClearScreen),
         KeyCode::KeyF => Some(AppShortcut::Find),
-        KeyCode::Equal => Some(AppShortcut::FontSizeIncrease),
-        KeyCode::Minus => Some(AppShortcut::FontSizeDecrease),
         _ => None,
     }
 }

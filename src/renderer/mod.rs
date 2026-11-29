@@ -97,6 +97,7 @@ pub struct Renderer {
     pub font_size_px: f32,
     pub cell_w: f32,
     pub cell_h: f32,
+    last_scale_factor: f32,
     /// ペイン個別の論理フォントサイズ（pt）。既定値と同じペインは保持しない。
     pane_font_sizes: HashMap<PaneId, f32>,
     /// 物理フォントサイズ（丸め px）ごとのセル寸法キャッシュ（O(1) 参照）
@@ -467,6 +468,7 @@ impl Renderer {
             font_size_px,
             cell_w,
             cell_h,
+            last_scale_factor: scale_factor,
             pane_font_sizes: HashMap::new(),
             cell_metrics_cache,
             pane_cache: HashMap::new(),
@@ -506,6 +508,7 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32, scale_factor: f32) {
         let width = width.max(1);
         let height = height.max(1);
+        self.last_scale_factor = scale_factor;
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
@@ -578,17 +581,23 @@ impl Renderer {
         if let Some(cached) = self.pane_cache.get(&pane_id) {
             return (cached.cell_w, cached.cell_h);
         }
+        if let Some(&pt) = self.pane_font_sizes.get(&pane_id) {
+            let key = (pt * self.last_scale_factor).round().max(8.0) as u32;
+            if let Some(&dims) = self.cell_metrics_cache.get(&key) {
+                return dims;
+            }
+        }
         (self.cell_w, self.cell_h)
     }
 
     /// 指定ペインの論理フォントサイズ（pt）を即座に変更し、対象ペインのキャッシュだけを破棄する。
-    /// アトラス肥大による `AtlasFull` 二重 prepare を防ぐため `atlas.trim()` も行う。
     pub fn set_pane_font_size_pt(
         &mut self,
         pane_id: PaneId,
         next_pt: f32,
         scale_factor: f32,
     ) -> Option<Option<(f32, f32)>> {
+        self.last_scale_factor = scale_factor;
         let prev_pt = self.pane_font_size_pt(pane_id);
         if (prev_pt - next_pt).abs() < 0.01 {
             return None;
@@ -603,7 +612,6 @@ impl Renderer {
         };
         self.pane_cache.remove(&pane_id);
         self.cached_ime_preedit.clear();
-        self.atlas.trim();
         Some(custom)
     }
 

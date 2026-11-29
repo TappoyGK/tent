@@ -13,6 +13,29 @@ use super::{CachedMainSpan, CachedPaneVisual, RenderOverlays, Renderer};
 pub(super) struct MainPaneBuildResult {
     pub cursor_area: Option<(f32, f32, f32, f32)>,
     pub ime_occlude: Option<(PaneId, usize, f32, f32)>,
+    pub ime_wide_pad_x: f32,
+}
+
+fn clip_rect_instances(rects: &mut Vec<RectInstance>, start: usize, bounds: Rect) {
+    let bx0 = bounds.x;
+    let by0 = bounds.y;
+    let bx1 = bounds.right();
+    let by1 = bounds.bottom();
+    let mut write = start;
+    for read in start..rects.len() {
+        let mut r = rects[read];
+        let x0 = r.pos[0].max(bx0);
+        let y0 = r.pos[1].max(by0);
+        let x1 = (r.pos[0] + r.size[0]).min(bx1);
+        let y1 = (r.pos[1] + r.size[1]).min(by1);
+        if x1 > x0 && y1 > y0 {
+            r.pos = [x0, y0];
+            r.size = [x1 - x0, y1 - y0];
+            rects[write] = r;
+            write += 1;
+        }
+    }
+    rects.truncate(write);
 }
 
 impl Renderer {
@@ -59,144 +82,66 @@ impl Renderer {
                     }
 
                     let generation = pane.generation;
-                    let has_prev = prev_entry.is_some();
-                    let prev_for_blank_hold = if !width_changed && has_prev {
-                        prev_entry
-                    } else {
-                        let (prev_snap, row_spans) = (None, Vec::new());
-                        if let Some((snap, dirty_rows)) = pane.update_main_snapshot(prev_snap, true)
-                        {
-                            let mut row_spans = row_spans;
-                            row_spans.resize_with(snap.rows.len(), Vec::new);
-                            for row_i in dirty_rows {
-                                let row_bufs = &mut row_spans[row_i];
-                                row_bufs.clear();
-                                for s in &snap.rows[row_i].spans {
-                                    let mut buf = Buffer::new(&mut self.font_system, metrics);
-                                    buf.set_wrap(Wrap::None);
-                                    buf.set_size(Some(rect.w), Some(pane_ch));
-
-                                    let is_ascii = s.text.is_ascii();
-                                    let family = if is_ascii {
-                                        Family::Name(&self.font_family)
-                                    } else {
-                                        Family::Name("Hiragino Sans")
-                                    };
-                                    let mut attrs = Attrs::new()
-                                        .family(family)
-                                        .color(Color::rgb(s.fg[0], s.fg[1], s.fg[2]));
-                                    if s.bold {
-                                        attrs = attrs.weight(Weight::BOLD);
-                                    }
-                                    if s.italic {
-                                        attrs = attrs.style(Style::Italic);
-                                    }
-                                    let shaping = if is_ascii {
-                                        Shaping::Basic
-                                    } else {
-                                        Shaping::Advanced
-                                    };
-                                    buf.set_text(&s.text, &attrs, shaping, None);
-                                    buf.shape_until_scroll(&mut self.font_system, false);
-
-                                    row_bufs.push(CachedMainSpan {
-                                        start_col: s.start_col,
-                                        is_wide: s.is_wide,
-                                        buffer: buf,
-                                    });
-                                }
-                            }
-                            self.pane_cache.insert(
-                                pid,
-                                CachedPaneVisual {
-                                    generation,
-                                    width_px,
-                                    font_size_px: pane_fs_px,
-                                    cell_w: pane_cw,
-                                    cell_h: pane_ch,
-                                    snapshot: snap,
-                                    row_spans,
-                                },
-                            );
-                        }
-                        continue;
+                    let (prev_snap, mut row_spans) = match prev_entry {
+                        Some(entry) if !width_changed => (Some(entry.snapshot), entry.row_spans),
+                        _ => (None, Vec::new()),
                     };
 
-                    if let Some(prev_entry) = prev_for_blank_hold {
-                        let prev_snap = prev_entry.snapshot;
-                        let mut row_spans = prev_entry.row_spans;
-                        if let Some((snap, dirty_rows)) =
-                            pane.update_main_snapshot(Some(prev_snap.clone()), false)
-                        {
-                            // SIGWINCH 直後の TUI 画面クリア（CSI 2 J）による一瞬の真っ暗フラッシュを抑止する
-                            if pane.is_post_resize_blank(now, &snap) {
-                                self.pane_cache.insert(
-                                    pid,
-                                    CachedPaneVisual {
-                                        generation: prev_entry.generation,
-                                        width_px,
-                                        font_size_px: pane_fs_px,
-                                        cell_w: pane_cw,
-                                        cell_h: pane_ch,
-                                        snapshot: prev_snap,
-                                        row_spans,
-                                    },
-                                );
-                                continue;
-                            }
-                            row_spans.resize_with(snap.rows.len(), Vec::new);
-                            for row_i in dirty_rows {
-                                let row_bufs = &mut row_spans[row_i];
-                                row_bufs.clear();
-                                for s in &snap.rows[row_i].spans {
-                                    let mut buf = Buffer::new(&mut self.font_system, metrics);
-                                    buf.set_wrap(Wrap::None);
-                                    buf.set_size(Some(rect.w), Some(pane_ch));
+                    if let Some((snap, dirty_rows)) =
+                        pane.update_main_snapshot(prev_snap, width_changed)
+                    {
+                        row_spans.resize_with(snap.rows.len(), Vec::new);
+                        for row_i in dirty_rows {
+                            let row_bufs = &mut row_spans[row_i];
+                            row_bufs.clear();
+                            for s in &snap.rows[row_i].spans {
+                                let mut buf = Buffer::new(&mut self.font_system, metrics);
+                                buf.set_wrap(Wrap::None);
+                                buf.set_size(Some(rect.w), Some(pane_ch));
 
-                                    let is_ascii = s.text.is_ascii();
-                                    let family = if is_ascii {
-                                        Family::Name(&self.font_family)
-                                    } else {
-                                        Family::Name("Hiragino Sans")
-                                    };
-                                    let mut attrs = Attrs::new()
-                                        .family(family)
-                                        .color(Color::rgb(s.fg[0], s.fg[1], s.fg[2]));
-                                    if s.bold {
-                                        attrs = attrs.weight(Weight::BOLD);
-                                    }
-                                    if s.italic {
-                                        attrs = attrs.style(Style::Italic);
-                                    }
-                                    let shaping = if is_ascii {
-                                        Shaping::Basic
-                                    } else {
-                                        Shaping::Advanced
-                                    };
-                                    buf.set_text(&s.text, &attrs, shaping, None);
-                                    buf.shape_until_scroll(&mut self.font_system, false);
-
-                                    row_bufs.push(CachedMainSpan {
-                                        start_col: s.start_col,
-                                        is_wide: s.is_wide,
-                                        buffer: buf,
-                                    });
+                                let is_ascii = s.text.is_ascii();
+                                let family = if is_ascii {
+                                    Family::Name(&self.font_family)
+                                } else {
+                                    Family::Name("Hiragino Sans")
+                                };
+                                let mut attrs = Attrs::new()
+                                    .family(family)
+                                    .color(Color::rgb(s.fg[0], s.fg[1], s.fg[2]));
+                                if s.bold {
+                                    attrs = attrs.weight(Weight::BOLD);
                                 }
-                            }
+                                if s.italic {
+                                    attrs = attrs.style(Style::Italic);
+                                }
+                                let shaping = if is_ascii {
+                                    Shaping::Basic
+                                } else {
+                                    Shaping::Advanced
+                                };
+                                buf.set_text(&s.text, &attrs, shaping, None);
+                                buf.shape_until_scroll(&mut self.font_system, false);
 
-                            self.pane_cache.insert(
-                                pid,
-                                CachedPaneVisual {
-                                    generation,
-                                    width_px,
-                                    font_size_px: pane_fs_px,
-                                    cell_w: pane_cw,
-                                    cell_h: pane_ch,
-                                    snapshot: snap,
-                                    row_spans,
-                                },
-                            );
+                                row_bufs.push(CachedMainSpan {
+                                    start_col: s.start_col,
+                                    is_wide: s.is_wide,
+                                    buffer: buf,
+                                });
+                            }
                         }
+
+                        self.pane_cache.insert(
+                            pid,
+                            CachedPaneVisual {
+                                generation,
+                                width_px,
+                                font_size_px: pane_fs_px,
+                                cell_w: pane_cw,
+                                cell_h: pane_ch,
+                                snapshot: snap,
+                                row_spans,
+                            },
+                        );
                     }
                 }
             }
@@ -214,6 +159,7 @@ impl Renderer {
     ) -> MainPaneBuildResult {
         let mut cursor_area: Option<(f32, f32, f32, f32)> = None;
         let mut ime_occlude: Option<(PaneId, usize, f32, f32)> = None;
+        let mut ime_wide_pad_x: f32 = 0.0;
         let multi_pane = active_pane_rects.len() > 1;
 
         for &(pid, prect) in active_pane_rects {
@@ -242,6 +188,7 @@ impl Renderer {
 
             // ペイン背景
             self.push_rect(rects, prect, snap.default_bg);
+            let pane_content_start = rects.len();
 
             // セル背景・ブロック要素・罫線文字
             for row in &snap.rows {
@@ -339,6 +286,7 @@ impl Renderer {
 
                 if is_focused {
                     cursor_area = Some((x, y, cw, ch));
+                    ime_wide_pad_x = ((cw * 2.0 - fs_px) * 0.5).max(0.0);
                     if cur.visible {
                         let cursor_rect = match cur.style {
                             CursorVisualStyle::Bar => {
@@ -418,6 +366,9 @@ impl Renderer {
                 }
             }
 
+            // セル背景・罫線・カーソル等がペイン矩形からはみ出さないようクリップする
+            clip_rect_instances(rects, pane_content_start, prect);
+
             if multi_pane {
                 let (bcolor, bw) = if is_focused {
                     ([0.36, 0.68, 0.96, 0.85], 1.5 * scale_factor)
@@ -430,6 +381,7 @@ impl Renderer {
         MainPaneBuildResult {
             cursor_area,
             ime_occlude,
+            ime_wide_pad_x,
         }
     }
 }
@@ -526,8 +478,14 @@ pub(super) fn push_main_pane_text_areas<'a>(
             layout.main_inner_rect.right(),
             layout.main_inner_rect.bottom(),
         );
-        for (col_off, _is_wide, buf) in ime_preedit_spans {
-            let left = cx + (*col_off as f32) * cell_w;
+        for (col_off, is_wide, buf) in ime_preedit_spans {
+            let left = cx
+                + (*col_off as f32) * cell_w
+                + if *is_wide {
+                    main_res.ime_wide_pad_x
+                } else {
+                    0.0
+                };
             text_areas.push(TextArea {
                 buffer: buf,
                 left,

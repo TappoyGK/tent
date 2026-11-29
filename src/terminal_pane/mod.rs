@@ -43,8 +43,6 @@ const BACKGROUND_NOTIFY_MIN_DURATION: Duration = Duration::from_secs(5);
 const ACTIVE_OUTPUT_FAST_PATH: Duration = Duration::from_millis(50);
 /// DEC Mode 2026 (Synchronized Output) で描画ホールドを許可する最大時間（固まり防止）
 const SYNC_OUTPUT_MAX_HOLD: Duration = Duration::from_secs(1);
-/// リサイズ（SIGWINCH）直後に TUI が画面クリア（CSI 2 J）してから再描画する間の空フレームを抑止する最大保持時間
-const RESIZE_CLEAR_HOLD: Duration = Duration::from_millis(60);
 /// agy の Working 中に PTY 出力が止まってからパーミッション確認プロンプトを検知するまでの無出力時間
 const AGY_PERMISSION_PROMPT_IDLE: Duration = Duration::from_millis(1200);
 
@@ -184,7 +182,7 @@ impl TerminalPane {
         let mut terminal = Terminal::new(TerminalOptions {
             cols: cols.max(10),
             rows: rows.max(4),
-            max_scrollback: crate::config::AppConfig::current().scrollback,
+            max_scrollback: crate::config::AppConfig::current().scrollback_bytes,
         })?;
         Self::apply_default_colors(&mut terminal);
         Ok(terminal)
@@ -671,19 +669,6 @@ impl TerminalPane {
         }
         self.sync_hold_since = None;
         false
-    }
-
-    /// リサイズ（SIGWINCH）直後の画面クリア途中かどうか（60ms 以内かつ画面が空なら true）
-    pub fn is_post_resize_blank(&self, now: Instant, snap: &MainScreenSnapshot) -> bool {
-        let Some(t) = self.last_resize_instant else {
-            return false;
-        };
-        if now.duration_since(t) >= RESIZE_CLEAR_HOLD {
-            return false;
-        }
-        snap.rows
-            .iter()
-            .all(|r| r.spans.iter().all(|s| s.text.trim().is_empty()) && r.box_glyphs.is_empty())
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {
