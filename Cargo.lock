@@ -2834,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "tent"
-version = "0.3.0-dev"
+version = "0.3.0"
 dependencies = [
  "block2",
  "bytemuck",
