@@ -1,15 +1,22 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use wry::WebViewBuilder;
 
-/// 同時ダウンロード開始時に、ファイル作成前の同一パス衝突を防ぐための予約済みパス集合
-static RESERVED_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// 同時ダウンロード開始時のパス衝突防止と、macOS で完了ハンドラの `filepath` が `None` になる制約を補うための追跡状態
+#[derive(Default)]
+struct DownloadTracker {
+    reserved: HashSet<PathBuf>,
+    /// 同一 URL の同時ダウンロードにも対応するため URL ごとに FIFO で保存先パスを保持する
+    in_flight_by_url: HashMap<String, VecDeque<PathBuf>>,
+}
 
-fn reserved_paths() -> &'static Mutex<HashSet<PathBuf>> {
-    RESERVED_PATHS.get_or_init(|| Mutex::new(HashSet::new()))
+static DOWNLOAD_TRACKER: OnceLock<Mutex<DownloadTracker>> = OnceLock::new();
+
+fn tracker() -> &'static Mutex<DownloadTracker> {
+    DOWNLOAD_TRACKER.get_or_init(|| Mutex::new(DownloadTracker::default()))
 }
 
 pub fn downloads_dir_for_home(home: Option<&Path>) -> PathBuf {
@@ -88,37 +95,61 @@ fn path_is_taken(path: &Path, reserved: &HashSet<PathBuf>) -> bool {
     reserved.contains(path) || fs::symlink_metadata(path).is_ok()
 }
 
-/// 既存ファイル・シンボリックリンクおよび進行中ダウンロードと衝突しない一意な保存パスを予約して返す
-pub fn reserve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
-    let mut guard = reserved_paths().lock().unwrap_or_else(|e| e.into_inner());
-    let first = dir.join(filename);
-    if !path_is_taken(&first, &guard) {
-        guard.insert(first.clone());
-        return first;
-    }
-
-    let (stem, ext) = split_stem_and_ext(filename);
-    for n in 1..=9999u32 {
-        let candidate = dir.join(format!("{stem} ({n}){ext}"));
-        if !path_is_taken(&candidate, &guard) {
-            guard.insert(candidate.clone());
-            return candidate;
+/// 既存ファイル・シンボリックリンクおよび進行中ダウンロードと衝突しない一意な保存パスを予約し、URL と紐づけて記録する
+pub fn reserve_download_for_url(dir: &Path, filename: &str, url: &str) -> PathBuf {
+    let mut guard = tracker().lock().unwrap_or_else(|e| e.into_inner());
+    let dest = {
+        let first = dir.join(filename);
+        if !path_is_taken(&first, &guard.reserved) {
+            first
+        } else {
+            let (stem, ext) = split_stem_and_ext(filename);
+            let mut chosen = None;
+            for n in 1..=9999u32 {
+                let candidate = dir.join(format!("{stem} ({n}){ext}"));
+                if !path_is_taken(&candidate, &guard.reserved) {
+                    chosen = Some(candidate);
+                    break;
+                }
+            }
+            chosen.unwrap_or_else(|| {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                dir.join(format!("{stem} ({ts}){ext}"))
+            })
         }
-    }
-
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let fallback = dir.join(format!("{stem} ({ts}){ext}"));
-    guard.insert(fallback.clone());
-    fallback
+    };
+    guard.reserved.insert(dest.clone());
+    guard
+        .in_flight_by_url
+        .entry(url.to_string())
+        .or_default()
+        .push_back(dest.clone());
+    dest
 }
 
-pub fn release_reserved_path(path: &Path) {
-    if let Ok(mut guard) = reserved_paths().lock() {
-        guard.remove(path);
+/// ダウンロード完了（成功・失敗問わず）時に予約を解放し、実際の保存先パスを返す。
+/// macOS の `wry` は完了ハンドラへ `filepath = None` を渡すため、開始時に URL へ紐づけた予約パスで補完する。
+pub fn complete_download_for_url(url: &str, filepath: Option<PathBuf>) -> Option<PathBuf> {
+    let mut guard = tracker().lock().unwrap_or_else(|e| e.into_inner());
+    let popped = if let Some(queue) = guard.in_flight_by_url.get_mut(url) {
+        let path = queue.pop_front();
+        if queue.is_empty() {
+            guard.in_flight_by_url.remove(url);
+        }
+        path
+    } else {
+        None
+    };
+    if let Some(ref p) = popped {
+        guard.reserved.remove(p);
     }
+    if let Some(ref p) = filepath {
+        guard.reserved.remove(p);
+    }
+    filepath.or(popped)
 }
 
 /// ダウンロード完了・失敗時の通知 `(タイトル, 本文)` を組み立てる
@@ -160,14 +191,13 @@ pub fn configure_download_handlers<'a>(builder: WebViewBuilder<'a>) -> WebViewBu
                 return false;
             }
             let filename = sanitize_download_filename(suggested_path, &url);
-            *suggested_path = reserve_unique_download_path(&dir, &filename);
+            *suggested_path = reserve_download_for_url(&dir, &filename, &url);
             true
         })
         .with_download_completed_handler(|url, filepath, success| {
-            if let Some(ref path) = filepath {
-                release_reserved_path(path);
-            }
-            let (title, body) = build_download_notification(filepath.as_deref(), &url, success);
+            let resolved_path = complete_download_for_url(&url, filepath);
+            let (title, body) =
+                build_download_notification(resolved_path.as_deref(), &url, success);
             crate::macos::send_notification(title, body);
         })
 }
@@ -182,11 +212,16 @@ mod tests {
             sanitize_download_filename(Path::new("/tmp/report.pdf"), "https://example.com/a"),
             "report.pdf"
         );
-        // パストラバーサルを含んでもファイル名部分のみ取り出されること
+        // パストラバーサル（Unix / Windows 双方）・制御文字・`.`/`..` が安全に整形されること
         assert_eq!(
             sanitize_download_filename(Path::new("../../etc/passwd"), "https://example.com/a"),
             "passwd"
         );
+        assert_eq!(clean_filename("..\\..\\evil.txt"), "evil.txt");
+        assert_eq!(clean_filename("a\nb\0c.txt"), "abc.txt");
+        assert_eq!(clean_filename("."), "");
+        assert_eq!(clean_filename(".."), "");
+
         // suggested が空や不正な場合は URL 末尾セグメントへフォールバックすること
         assert_eq!(
             sanitize_download_filename(Path::new(".."), "https://example.com/files/doc.pdf?dl=1"),
@@ -200,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reserve_unique_download_path_numbering_and_concurrency() {
+    fn test_reserve_and_complete_with_none_filepath_on_macos() {
         let base = std::env::temp_dir().join(format!(
             "tent_dl_test_{}_{}",
             std::process::id(),
@@ -210,43 +245,44 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&base).unwrap();
+        let url = format!("https://example.com/download?test={}", base.display());
 
-        // 既存ファイルがあると連番が付与されること
-        fs::write(base.join("report.pdf"), b"a").unwrap();
-        let p1 = reserve_unique_download_path(&base, "report.pdf");
-        assert_eq!(p1, base.join("report (1).pdf"));
+        // 1回目: 予約 → macOS 同様に filepath=None で完了 → 実保存先が復元され予約が解放されること
+        let p1 = reserve_download_for_url(&base, "report.pdf", &url);
+        assert_eq!(p1, base.join("report.pdf"));
+        let completed1 = complete_download_for_url(&url, None);
+        assert_eq!(completed1, Some(p1.clone()));
+        let (title, body) = build_download_notification(completed1.as_deref(), &url, true);
+        assert_eq!(title, "ダウンロード完了");
+        assert!(body.contains("report.pdf"));
+        assert!(body.contains(&base.display().to_string()));
 
-        // 予約中に同じファイル名を再度要求しても衝突しないこと
-        let p2 = reserve_unique_download_path(&base, "report.pdf");
-        assert_eq!(p2, base.join("report (2).pdf"));
-        release_reserved_path(&p1);
-        release_reserved_path(&p2);
+        // ファイルを保存せず（または削除後）にもう一度落とすと、予約解放済みのため同じ名前に戻ること
+        let p_again = reserve_download_for_url(&base, "report.pdf", &url);
+        assert_eq!(p_again, base.join("report.pdf"));
+        // 同時にもう1件同じ URL を開始すると連番になること
+        let p_concurrent = reserve_download_for_url(&base, "report.pdf", &url);
+        assert_eq!(p_concurrent, base.join("report (1).pdf"));
+        // FIFO 順で完了・解放されること
+        assert_eq!(complete_download_for_url(&url, None), Some(p_again));
+        assert_eq!(complete_download_for_url(&url, None), Some(p_concurrent));
 
         // 複合拡張子（.tar.gz）やドットファイル（.env）も自然に連番が付くこと
         fs::write(base.join("archive.tar.gz"), b"b").unwrap();
-        let p_tar = reserve_unique_download_path(&base, "archive.tar.gz");
+        let p_tar = reserve_download_for_url(&base, "archive.tar.gz", &url);
         assert_eq!(p_tar, base.join("archive (1).tar.gz"));
-        release_reserved_path(&p_tar);
+        assert_eq!(complete_download_for_url(&url, None), Some(p_tar));
 
         fs::write(base.join(".env"), b"c").unwrap();
-        let p_env = reserve_unique_download_path(&base, ".env");
+        let p_env = reserve_download_for_url(&base, ".env", &url);
         assert_eq!(p_env, base.join(".env (1)"));
-        release_reserved_path(&p_env);
+        assert_eq!(complete_download_for_url(&url, None), Some(p_env));
 
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn test_build_download_notification() {
-        let (title, body) = build_download_notification(
-            Some(Path::new("/Users/tester/Downloads/report (1).pdf")),
-            "https://example.com/report.pdf",
-            true,
-        );
-        assert_eq!(title, "ダウンロード完了");
-        assert!(body.contains("report (1).pdf"));
-        assert!(body.contains("/Users/tester/Downloads"));
-
+    fn test_build_download_notification_failure() {
         let (err_title, err_body) =
             build_download_notification(None, "https://example.com/files/broken.zip?x=1", false);
         assert_eq!(err_title, "ダウンロード失敗");
