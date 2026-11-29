@@ -1,3 +1,4 @@
+mod download;
 mod macos_monitor;
 mod scripts;
 mod url;
@@ -139,6 +140,7 @@ impl BrowserManager {
                         let _ = proxy_title
                             .send_event(AppEvent::BrowserTitleChanged { pane_id: id, title });
                     });
+                builder = download::configure_download_handlers(builder);
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewBuilderExtDarwin;
@@ -244,6 +246,7 @@ impl BrowserManager {
                 let _ =
                     proxy_title.send_event(AppEvent::BrowserTitleChanged { pane_id: id, title });
             });
+        builder = download::configure_download_handlers(builder);
         #[cfg(target_os = "macos")]
         {
             use wry::WebViewBuilderExtDarwin;
