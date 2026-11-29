@@ -26,9 +26,11 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSRange", "NSRunLoop", "NSString", "NSTimer", "NSURL", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKNavigation", "WKSnapshotConfiguration", "WKWebView", "block2"] }
 
-# dev ビルドでも TenT 本体および依存クレートを最適化して軽快に動作させる
-[profile.dev]
-opt-level = 1
-
+# dev ビルドでも wgpu / glyphon / cosmic-text を最適化して軽快に動作させる（TenT 本体はデバッガ用に opt-level = 0 を維持）
 [profile.dev.package."*"]
 opt-level = 2
+
+# 開発中に TenT 本体も最適化して高速動作させたい場合のプロファイル（cargo run --profile dev-fast）
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 1

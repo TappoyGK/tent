@@ -240,20 +240,6 @@ impl Slot {
         out
     }
 
-    /// スロット内の全ターミナルペインのセル寸法のうち最大値（幅・高さ）を返す
-    pub fn max_cell_size(&self, default_cw: f32, default_ch: f32) -> (f32, f32) {
-        let mut max_cw = default_cw;
-        let mut max_ch = default_ch;
-        if let Some(root) = &self.root {
-            root.for_each_terminal(&mut |p| {
-                let (cw, ch) = p.custom_cell_size.unwrap_or((default_cw, default_ch));
-                max_cw = max_cw.max(cw);
-                max_ch = max_ch.max(ch);
-            });
-        }
-        (max_cw, max_ch)
-    }
-
     pub fn resize_to_area(&mut self, area: Rect, gap: f32, cell_w: f32, cell_h: f32) {
         let mut rects = Vec::new();
         if let Some(root) = &self.root {
@@ -263,8 +249,8 @@ impl Slot {
             for (pid, rect) in rects {
                 if let Some(pane) = root.terminal_pane_mut(pid) {
                     let (cw, ch) = pane.custom_cell_size.unwrap_or((cell_w, cell_h));
-                    let cols = (rect.w / cw).floor().max(1.0) as u16;
-                    let rows = (rect.h / ch).floor().max(1.0) as u16;
+                    let cols = (rect.w / cw).floor().max(10.0) as u16;
+                    let rows = (rect.h / ch).floor().max(4.0) as u16;
                     let cw_px = cw.round().max(1.0) as u32;
                     let ch_px = ch.round().max(1.0) as u32;
                     pane.resize(cols, rows, cw_px, ch_px);

@@ -1,6 +1,9 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const DEFAULT_FONT_FAMILY: &str = "Menlo";
 pub const DEFAULT_FONT_SIZE_PT: f32 = 13.5;
@@ -11,34 +14,67 @@ pub const FONT_SIZE_STEP_PT: f32 = 1.0;
 pub const DEFAULT_SCROLLBACK_BYTES: usize = 1_000_000;
 const MIN_SCROLLBACK_BYTES: usize = 1_000;
 const MAX_SCROLLBACK_BYTES: usize = 10_000_000;
+#[cfg(not(test))]
+const MAX_CONFIG_LOG_BYTES: u64 = 64 * 1024;
+
+#[cfg(not(test))]
+static SILENCE_CONFIG_LOG_FILE: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
+static CONFIG_LOG_ROTATED: AtomicBool = AtomicBool::new(false);
+
+/// デーモンプロセスなど、GUI と重複して `config.log` へ書き出す必要がない場合にファイル出力を抑止する
+pub fn silence_config_log_file() {
+    #[cfg(not(test))]
+    SILENCE_CONFIG_LOG_FILE.store(true, Ordering::Relaxed);
+}
 
 /// 設定・起動時の警告を標準エラーおよびログファイル（`~/Library/Logs/TenT/config.log`）へ記録する
 pub fn log_config_warning(msg: &str) {
     eprintln!("{msg}");
     #[cfg(not(test))]
     {
+        if SILENCE_CONFIG_LOG_FILE.load(Ordering::Relaxed) {
+            return;
+        }
         use std::io::Write;
         let log_path = config_log_path();
         if let Some(parent) = log_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-        {
+        // プロセス最初の書き込み時にログが上限を超えていれば切り詰めて肥大化を防ぐ
+        let truncate = !CONFIG_LOG_ROTATED.swap(true, Ordering::Relaxed)
+            && fs::metadata(&log_path)
+                .map(|m| m.len() >= MAX_CONFIG_LOG_BYTES)
+                .unwrap_or(false);
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true);
+        if truncate {
+            opts.write(true).truncate(true);
+        } else {
+            opts.append(true);
+        }
+        if let Ok(mut f) = opts.open(&log_path) {
             let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
             let _ = writeln!(f, "[{ts}] {msg}");
         }
     }
 }
 
+pub fn config_log_path_for_home(home: Option<&Path>) -> PathBuf {
+    match home {
+        Some(h) => h
+            .join("Library")
+            .join("Logs")
+            .join("TenT")
+            .join("config.log"),
+        None => PathBuf::from("/tmp/tent-config.log"),
+    }
+}
+
 #[cfg(not(test))]
 pub fn config_log_path() -> PathBuf {
-    crate::macos::panic_log_path()
-        .parent()
-        .map(|p| p.join("config.log"))
-        .unwrap_or_else(|| PathBuf::from("/tmp/tent-config.log"))
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    config_log_path_for_home(home.as_deref())
 }
 
 /// ターミナルの基本配色（RGB 0..=255）
@@ -154,8 +190,15 @@ impl AppConfig {
     /// 候補パスを優先順に読み込み、最初に読めた設定ファイルをパースする
     pub fn load_from_candidates(paths: &[PathBuf]) -> Self {
         for path in paths {
-            if let Ok(content) = fs::read_to_string(path) {
-                return Self::parse(&content);
+            match fs::read_to_string(path) {
+                Ok(content) => return Self::parse(&content),
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => {
+                    log_config_warning(&format!(
+                        "TenT: failed to read `{}`: {err}",
+                        path.display()
+                    ));
+                }
             }
         }
         Self::default()
@@ -185,10 +228,22 @@ impl AppConfig {
             if line.is_empty() {
                 continue;
             }
-            // 複数行配列リテラル継続中は `[1, 2]` 等をセクション見出しと誤認しない
+            // 複数行配列リテラル継続中は `[1, 2]` 等をセクション見出しと誤認しない。
+            // ただし閉じ忘れで次のセクション見出しや `key = value` に到達した場合は警告して復帰する。
             if array_depth > 0 {
-                array_depth = update_bracket_depth(line, array_depth);
-                continue;
+                let looks_like_section = line.starts_with('[')
+                    && line.ends_with(']')
+                    && is_valid_toml_section_name(line[1..line.len() - 1].trim());
+                let looks_like_kv = split_unquoted_eq(line).is_some();
+                if looks_like_section || looks_like_kv {
+                    log_config_warning(&format!(
+                        "TenT config.toml:{line_no}: unclosed array before `{line}`"
+                    ));
+                    array_depth = 0;
+                } else {
+                    array_depth = update_bracket_depth(line, array_depth);
+                    continue;
+                }
             }
             if line.starts_with('[') && line.ends_with(']') {
                 let inner = line[1..line.len() - 1].trim();
@@ -305,7 +360,8 @@ impl AppConfig {
     }
 
     /// 設定されたシェルを検証・解決して実行可能なパスを返す。
-    /// `~` 展開および `PATH` 検索に対応し、引数付き文字列や実行不可ファイルは拒否して `$SHELL` → `/bin/zsh` へフォールバックする。
+    /// 絶対パス・`~` 展開・`PATH`（および Homebrew 等の標準パス）検索に対応し、
+    /// 実行不可や引数付き文字列は拒否して `$SHELL` → `/bin/zsh` へフォールバックする。
     pub fn resolve_valid_shell(&self) -> String {
         resolve_valid_shell_from(self.shell.as_deref())
     }
@@ -363,17 +419,30 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn find_executable_shell(spec: &str) -> Option<String> {
-    if spec.is_empty() || spec.chars().any(char::is_whitespace) {
+    if spec.is_empty() {
         return None;
     }
     let expanded = expand_tilde(spec);
     if expanded.contains('/') {
+        // 相対パスはデーモンのカレントディレクトリに依存するため絶対パスのみ許可
         let p = Path::new(&expanded);
-        return is_executable_file(p).then_some(expanded);
+        return (p.is_absolute() && is_executable_file(p)).then_some(expanded);
     }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(&expanded);
+    if expanded.chars().any(char::is_whitespace) {
+        return None;
+    }
+    // Finder 起動時の GUI / デーモンは Homebrew の PATH を持たないことがあるため標準パスも補完する
+    let extra_dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/bin", "/usr/bin"];
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(&expanded);
+            if is_executable_file(&candidate) {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    for dir in extra_dirs {
+        let candidate = Path::new(dir).join(&expanded);
         if is_executable_file(&candidate) {
             return Some(candidate.to_string_lossy().into_owned());
         }
@@ -398,6 +467,35 @@ fn is_valid_toml_section_name(name: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         })
+}
+
+fn split_unquoted_eq(line: &str) -> Option<(&str, &str)> {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '=' => return Some((&line[..idx], &line[idx + 1..])),
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 fn update_bracket_depth(line: &str, mut depth: usize) -> usize {
@@ -489,6 +587,9 @@ fn parse_toml_string(val: &str) -> Option<String> {
                         for _ in 0..4 {
                             hex.push(chars.next()?);
                         }
+                        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return None;
+                        }
                         let cp = u32::from_str_radix(&hex, 16).ok()?;
                         out.push(char::from_u32(cp)?);
                     }
@@ -496,6 +597,9 @@ fn parse_toml_string(val: &str) -> Option<String> {
                         let mut hex = String::with_capacity(8);
                         for _ in 0..8 {
                             hex.push(chars.next()?);
+                        }
+                        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return None;
                         }
                         let cp = u32::from_str_radix(&hex, 16).ok()?;
                         out.push(char::from_u32(cp)?);
@@ -541,7 +645,7 @@ fn validate_underscores(s: &str, is_digit: fn(u8) -> bool) -> bool {
     true
 }
 
-/// TOML の整数リテラル（10 進・`+` 符号・`0x`/`0o`/`0b`・アンダースコア区切り対応）
+/// TOML の整数リテラル（10 進・`+` 符号・`0x`/`0o`/`0b`・アンダースコア区切り対応、先頭 0 拒否）
 fn parse_toml_usize(val: &str) -> Option<usize> {
     let val = val.trim();
     if val.is_empty() {
@@ -556,6 +660,10 @@ fn parse_toml_usize(val: &str) -> Option<usize> {
             (2, bin, |b| b == b'0' || b == b'1')
         } else {
             let dec = val.strip_prefix('+').unwrap_or(val);
+            // TOML 仕様では 10 進整数の先頭 0（例: 0123）は不正
+            if dec.len() > 1 && dec.starts_with('0') {
+                return None;
+            }
             (10, dec, |b| b.is_ascii_digit())
         };
 
@@ -569,12 +677,52 @@ fn parse_toml_usize(val: &str) -> Option<usize> {
     usize::from_str_radix(&digits, radix).ok()
 }
 
-/// TOML の数値リテラル（`f32`、アンダースコア区切り対応・数字以外の隣にある `_` を拒否）
+/// TOML の数値リテラル（`f32`、TOML 文法に従い `.5e2` / `14.` / `01.5` / 不正 `_` を拒否）
 fn parse_toml_f32(val: &str) -> Option<f32> {
     let val = val.trim();
     if !validate_underscores(val, |b| b.is_ascii_digit()) {
         return None;
     }
+    let body = val
+        .strip_prefix('+')
+        .or_else(|| val.strip_prefix('-'))
+        .unwrap_or(val);
+    if body.is_empty() {
+        return None;
+    }
+
+    // 指数部を分離
+    let (mantissa, exp_opt) = match body.find(['e', 'E']) {
+        Some(idx) => (&body[..idx], Some(&body[idx + 1..])),
+        None => (body, None),
+    };
+
+    // 仮数部（整数部と任意の小数部）を検証
+    let (int_part, frac_opt) = match mantissa.find('.') {
+        Some(idx) => (&mantissa[..idx], Some(&mantissa[idx + 1..])),
+        None => (mantissa, None),
+    };
+    if int_part.is_empty()
+        || !int_part.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        || (int_part.len() > 1 && int_part.starts_with('0'))
+    {
+        return None;
+    }
+    if let Some(frac) = frac_opt
+        && (frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit() || b == b'_'))
+    {
+        return None;
+    }
+    if let Some(exp) = exp_opt {
+        let exp_digits = exp
+            .strip_prefix('+')
+            .or_else(|| exp.strip_prefix('-'))
+            .unwrap_or(exp);
+        if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+            return None;
+        }
+    }
+
     let cleaned: String = val.chars().filter(|&c| c != '_').collect();
     let n = cleaned.parse::<f32>().ok()?;
     if n.is_finite() { Some(n) } else { None }
@@ -645,7 +793,13 @@ mod tests {
         assert_eq!(parse_hex_rgb("#+1+2+3"), None);
         assert_eq!(parse_hex_rgb("#12345g"), None);
 
-        // 不正な TOML 値（未クォート・三重引用符・閉じ忘れ・後続トークン・不正 `_`・廃止別名）は既定値を維持
+        // 不正な TOML 値（未クォート・三重引用符・閉じ忘れ・後続トークン・不正 `_`・先頭0・不完全小数・不正エスケープ・廃止別名）
+        assert_eq!(parse_toml_f32(".5e2"), None);
+        assert_eq!(parse_toml_f32("14."), None);
+        assert_eq!(parse_toml_f32("01.5"), None);
+        assert_eq!(parse_toml_usize("0123456"), None);
+        assert_eq!(parse_toml_string("\"\\u+0e9\""), None);
+
         let toml = "\u{FEFF}[font]\n\
             family = Menlo\n\
             size = 1_.5\n\
@@ -661,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_toml_spec_features() {
+    fn test_parse_toml_spec_features_and_unclosed_array_recovery() {
         // 16 進・`+` 符号・文字列エスケープ・複数行配列が正しく扱われること
         let toml = r#"
             [font]
@@ -685,6 +839,19 @@ mod tests {
         // `+` 符号付き 10 進数も受理されること
         let cfg2 = AppConfig::parse("[terminal]\nscrollback_bytes = +200000\n");
         assert_eq!(cfg2.scrollback_bytes, 200_000);
+
+        // 閉じ忘れた複数行配列の後でも、次のキーやセクションへ復帰して解析できること
+        let unclosed = r#"
+            [font]
+            x = [
+                "A",
+            size = 20.0
+            [colors]
+            theme = "nord"
+        "#;
+        let cfg3 = AppConfig::parse(unclosed);
+        assert!((cfg3.font_size - 20.0).abs() < 0.01);
+        assert_eq!(cfg3.theme.bg, [0x2e, 0x34, 0x40]);
     }
 
     #[test]
@@ -699,6 +866,12 @@ mod tests {
         ));
         let paths = AppConfig::candidate_paths_for_home(&base);
         assert_eq!(paths.len(), 2);
+
+        // HOME がないときの config.log パスが /tmp/tent-config.log になること
+        assert_eq!(
+            config_log_path_for_home(None),
+            PathBuf::from("/tmp/tent-config.log")
+        );
 
         // どちらも存在しない場合は既定値
         assert_eq!(
@@ -734,10 +907,13 @@ mod tests {
         assert!(resolved_sh.ends_with("/sh"));
         assert!(is_executable_file(Path::new(&resolved_sh)));
 
-        // 引数付きや存在しないパスはフォールバックされること
+        // 引数付きや存在しないパス・相対パスはフォールバックされること
         let fallback_arg = resolve_valid_shell_from(Some("/bin/zsh -l"));
         assert!(!fallback_arg.contains(' '));
         assert!(is_executable_file(Path::new(&fallback_arg)));
+
+        let fallback_rel = resolve_valid_shell_from(Some("bin/zsh"));
+        assert!(Path::new(&fallback_rel).is_absolute());
 
         let fallback_missing = resolve_valid_shell_from(Some("/no/such/shell/xyz"));
         assert_ne!(fallback_missing, "/no/such/shell/xyz");

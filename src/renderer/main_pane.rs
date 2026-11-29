@@ -14,6 +14,7 @@ pub(super) struct MainPaneBuildResult {
     pub cursor_area: Option<(f32, f32, f32, f32)>,
     pub ime_occlude: Option<(PaneId, usize, f32, f32)>,
     pub ime_pane_rect: Option<Rect>,
+    pub ime_cell_w: f32,
     pub ime_wide_pad_x: f32,
 }
 
@@ -161,6 +162,7 @@ impl Renderer {
         let mut cursor_area: Option<(f32, f32, f32, f32)> = None;
         let mut ime_occlude: Option<(PaneId, usize, f32, f32)> = None;
         let mut ime_pane_rect: Option<Rect> = None;
+        let mut ime_cell_w: f32 = self.cell_w;
         let mut ime_wide_pad_x: f32 = 0.0;
         let multi_pane = active_pane_rects.len() > 1;
 
@@ -294,6 +296,7 @@ impl Renderer {
                     let cy1 = (y + ch).clamp(prect.y, prect.bottom());
                     cursor_area = Some((cx0, cy0, (cx1 - cx0).max(1.0), (cy1 - cy0).max(1.0)));
                     ime_pane_rect = Some(prect);
+                    ime_cell_w = cw;
                     ime_wide_pad_x = ((cw * 2.0 - fs_px) * 0.5).max(0.0);
                     if cur.visible {
                         let cursor_rect = match cur.style {
@@ -390,6 +393,7 @@ impl Renderer {
             cursor_area,
             ime_occlude,
             ime_pane_rect,
+            ime_cell_w,
             ime_wide_pad_x,
         }
     }
@@ -479,10 +483,11 @@ pub(super) fn push_main_pane_text_areas<'a>(
 
     // IME変換中テキスト（Preedit）
     if !overlays.ime_preedit.is_empty()
-        && let Some((cx, cy, cell_w, _)) = cursor_area
+        && let Some((cx, cy, _, _)) = cursor_area
     {
         let ime_rect = main_res.ime_pane_rect.unwrap_or(layout.main_inner_rect);
         let ime_bounds = safe_bounds(ime_rect.x, ime_rect.y, ime_rect.right(), ime_rect.bottom());
+        let cell_w = main_res.ime_cell_w;
         for (col_off, is_wide, buf) in ime_preedit_spans {
             let left = cx
                 + (*col_off as f32) * cell_w

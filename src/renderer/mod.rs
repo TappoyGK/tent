@@ -381,18 +381,15 @@ impl Renderer {
         // 日本語漢字が中国語簡体字フォント（PingFang SC 等）へフォールバックしないよう ja-JP ロケールを明示
         let mut font_db = glyphon::fontdb::Database::new();
         font_db.load_system_fonts();
-        let font_family = if font_db.faces().any(|face| {
-            face.families
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case(&font_family))
-        }) {
-            font_family
-        } else {
-            crate::config::log_config_warning(&format!(
-                "TenT: configured font family `{font_family}` not found, falling back to `{}`",
-                crate::config::DEFAULT_FONT_FAMILY
-            ));
-            crate::config::DEFAULT_FONT_FAMILY.to_string()
+        let font_family = match resolve_monospace_font_family(&font_db, &font_family) {
+            Some(canonical) => canonical,
+            None => {
+                crate::config::log_config_warning(&format!(
+                    "TenT: configured font family `{font_family}` is not an installed monospace font, falling back to `{}`",
+                    crate::config::DEFAULT_FONT_FAMILY
+                ));
+                crate::config::DEFAULT_FONT_FAMILY.to_string()
+            }
         };
         let mut font_system = FontSystem::new_with_locale_and_db("ja-JP".to_string(), font_db);
         font_system.db_mut().set_monospace_family(&font_family);
@@ -569,6 +566,11 @@ impl Renderer {
         let dims = measure_mono_cell(&mut self.font_system, &self.font_family, key as f32);
         self.cell_metrics_cache.insert(key, dims);
         dims
+    }
+
+    pub fn measure_cell_for_pt(&mut self, pt: f32, scale_factor: f32) -> (f32, f32) {
+        let px = (pt * scale_factor).round().max(8.0);
+        self.measure_cell_cached(px)
     }
 
     pub fn pane_font_size_pt(&self, pane_id: PaneId) -> f32 {
@@ -959,5 +961,56 @@ impl Renderer {
             cursor_area,
             needs_redraw: false,
         }
+    }
+}
+
+/// `fontdb` から指定名に一致する等幅フォントの正規ファミリー名（大文字・小文字を正確に合わせた表記）を返す。
+/// 存在しない、または等幅でない場合は `None` を返す。
+fn resolve_monospace_font_family(
+    db: &glyphon::fontdb::Database,
+    requested: &str,
+) -> Option<String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return None;
+    }
+    // 完全一致を最優先し、大文字小文字のみ異なる場合は正規ファミリー名へ正規化して返す
+    let mut ci_match: Option<String> = None;
+    for face in db.faces() {
+        if !face.monospaced {
+            continue;
+        }
+        for (name, _) in &face.families {
+            if name == requested {
+                return Some(name.clone());
+            }
+            if ci_match.is_none() && name.eq_ignore_ascii_case(requested) {
+                ci_match = Some(name.clone());
+            }
+        }
+    }
+    ci_match
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_monospace_font_family_canonicalizes_and_rejects_non_mono() {
+        let mut db = glyphon::fontdb::Database::new();
+        db.load_system_fonts();
+        // 大文字小文字が異なる指定は fontdb 側の正規表記（Menlo）へ正規化されること
+        assert_eq!(
+            resolve_monospace_font_family(&db, "menlo").as_deref(),
+            Some("Menlo")
+        );
+        assert_eq!(
+            resolve_monospace_font_family(&db, "Menlo").as_deref(),
+            Some("Menlo")
+        );
+        // 存在しないフォントや非等幅フォントは拒否されること
+        assert_eq!(resolve_monospace_font_family(&db, "NoSuchFontXYZ"), None);
+        assert_eq!(resolve_monospace_font_family(&db, "Hiragino Sans"), None);
     }
 }

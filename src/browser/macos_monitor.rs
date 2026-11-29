@@ -3,18 +3,7 @@ use std::ptr::NonNull;
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-#[cfg(target_os = "macos")]
-static BROWSER_SEARCH_ACTIVE: AtomicBool = AtomicBool::new(false);
-
-/// ブラウザ対象の検索バーが開いている間 true にし、フォントサイズ系ショートカットの誤横取りを防ぐ
-pub fn set_browser_search_active(active: bool) {
-    #[cfg(target_os = "macos")]
-    BROWSER_SEARCH_ACTIVE.store(active, Ordering::Relaxed);
-    #[cfg(not(target_os = "macos"))]
-    let _ = active;
-}
+use std::sync::atomic::Ordering;
 
 #[cfg(target_os = "macos")]
 use crate::key_map::{AppShortcut, FocusDir};
@@ -320,17 +309,16 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                     {
                         return event_ptr.as_ptr();
                     }
-                    // ターミナル以外（WKWebView / NSTextField / ブラウザ検索バー）にフォーカスがあるときは
+                    // ターミナル以外（WKWebView / NSTextField）にフォーカスがあるときは
                     // フォントサイズ系ショートカットを飲み込まず対象ビューへそのまま渡す
                     if matches!(
                         shortcut,
                         AppShortcut::FontSizeIncrease
                             | AppShortcut::FontSizeDecrease
                             | AppShortcut::FontSizeReset
-                    ) && (BROWSER_SEARCH_ACTIVE.load(Ordering::Relaxed)
-                        || MainThreadMarker::new()
-                            .and_then(|mtm| event.window(mtm))
-                            .is_some_and(|win| !is_terminal_first_responder(&win)))
+                    ) && let Some(mtm) = MainThreadMarker::new()
+                        && let Some(win) = event.window(mtm)
+                        && !is_terminal_first_responder(&win)
                     {
                         return event_ptr.as_ptr();
                     }

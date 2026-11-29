@@ -243,6 +243,18 @@ impl TentApp {
             Some(d) => config::clamp_font_size(renderer.pane_font_size_pt(pid) + d),
             None => config::AppConfig::current().font_size,
         };
+        // 拡大した結果、ペイン矩形に最小グリッド（10列×4行）が収まらなくなる場合は拡大を止める
+        if delta.is_some_and(|d| d > 0.0)
+            && let Some(pane_rect) = self
+                .workspace
+                .as_ref()
+                .and_then(|ws| ws.active_pane_rect(pid))
+        {
+            let (next_cw, next_ch) = renderer.measure_cell_for_pt(next_pt, scale);
+            if pane_rect.w < next_cw * 10.0 || pane_rect.h < next_ch * 4.0 {
+                return;
+            }
+        }
         if let Some(custom_cell) = renderer.set_pane_font_size_pt(pid, next_pt, scale) {
             if let Some(ws) = self.workspace.as_mut() {
                 ws.resize_single_pane(pid, custom_cell);
@@ -670,6 +682,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--daemon") => {
+            // 設定ファイルの解析警告は GUI 側のみ config.log へ記録し、デーモンとの二重記録を防ぐ
+            config::silence_config_log_file();
             let sock_path = args
                 .next()
                 .map(PathBuf::from)

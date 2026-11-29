@@ -133,10 +133,7 @@ impl TentApp {
             last_sync_at: std::time::Instant::now(),
         });
         if target.is_browser() {
-            crate::browser::set_browser_search_active(true);
             self.focus_terminal_view();
-        } else {
-            crate::browser::set_browser_search_active(false);
         }
         if has_initial {
             self.update_search_results(true);
@@ -146,7 +143,6 @@ impl TentApp {
 
     pub(crate) fn close_search(&mut self) {
         if let Some(search) = self.search.take() {
-            crate::browser::set_browser_search_active(false);
             if let SearchTarget::Browser(pid) = search.target {
                 self.browsers.clear_find_highlight(pid);
                 if self
