@@ -46,7 +46,14 @@ fn test_daemon_spawn_detach_and_reconnect_replay() {
     assert_eq!(sock_mode, 0o600, "daemon socket should be owner-only 0600");
 
     // ペイン起動＆コマンド実行
-    first.client.spawn_pane(10, 80, 24, &dir);
+    first.client.spawn_pane(
+        10,
+        80,
+        24,
+        &dir,
+        "/bin/sh",
+        crate::config::DEFAULT_SCROLLBACK_BYTES,
+    );
     thread::sleep(Duration::from_millis(200));
     first
         .client
@@ -238,7 +245,7 @@ fn plain_text(terminal: &Terminal) -> String {
 fn test_snapshot_vt_preserves_modes_after_256kb_output() {
     use ghostty_vt::terminal::Mode;
 
-    let mut src = new_daemon_terminal(80, 24).unwrap();
+    let mut src = new_daemon_terminal(80, 24, crate::config::DEFAULT_SCROLLBACK_BYTES).unwrap();
 
     // 代替画面・ブラケットペースト・SGRマウスを有効化したあと 300KB 以上出力
     src.vt_write(b"\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1006h");
@@ -265,7 +272,7 @@ fn test_snapshot_vt_preserves_modes_after_256kb_output() {
 
 #[test]
 fn test_snapshot_preserves_primary_screen_while_in_alt_screen() {
-    let mut src = new_daemon_terminal(80, 24).unwrap();
+    let mut src = new_daemon_terminal(80, 24, crate::config::DEFAULT_SCROLLBACK_BYTES).unwrap();
     src.vt_write(b"PRIMARY_MARKER\r\n");
     src.vt_write(b"\x1b[?1049hALT_TUI_MARKER");
 
@@ -290,7 +297,7 @@ fn test_snapshot_preserves_primary_screen_while_in_alt_screen() {
 fn test_snapshot_preserves_incomplete_escape_sequence() {
     use ghostty_vt::terminal::Mode;
 
-    let mut src = new_daemon_terminal(80, 24).unwrap();
+    let mut src = new_daemon_terminal(80, 24, crate::config::DEFAULT_SCROLLBACK_BYTES).unwrap();
     // CSI シーケンスの途中でスナップショットを取得
     src.vt_write(b"\x1b[?2004");
     assert!(!src.mode(Mode::BRACKETED_PASTE).unwrap_or(false));
@@ -511,4 +518,46 @@ fn test_hook_event_and_ai_tool_list_protocol_roundtrip() {
         DaemonEvent::AiToolList(ref list)
             if list.as_slice() == [(1, Some(AiTool::Codex)), (2, None)]
     ));
+}
+
+#[test]
+fn test_client_spawn_protocol_roundtrip_carries_shell_and_scrollback() {
+    use super::protocol::{ClientMsg, read_client_msg, write_client_msg};
+    use std::io::Cursor;
+
+    let mut buf = Vec::new();
+    write_client_msg(
+        &mut buf,
+        &ClientMsg::Spawn {
+            pane_id: 42,
+            cols: 120,
+            rows: 40,
+            cwd: "/Users/tappoy/日本語パス".to_string(),
+            shell: "/opt/homebrew/bin/fish".to_string(),
+            scrollback_bytes: 2_500_000,
+        },
+    )
+    .unwrap();
+
+    let mut cursor = Cursor::new(&buf);
+    let decoded = read_client_msg(&mut cursor).unwrap();
+    assert!(matches!(
+        decoded,
+        ClientMsg::Spawn {
+            pane_id: 42,
+            cols: 120,
+            rows: 40,
+            ref cwd,
+            ref shell,
+            scrollback_bytes: 2_500_000,
+        } if cwd == "/Users/tappoy/日本語パス" && shell == "/opt/homebrew/bin/fish"
+    ));
+
+    // 旧プロトコル形式の短い Spawn フレームはエラーとして拒否されること
+    let mut short_frame = Vec::new();
+    short_frame.push(0x02); // TAG_SPAWN
+    short_frame.extend_from_slice(&12u32.to_le_bytes());
+    short_frame.extend_from_slice(&[0u8; 12]);
+    let mut short_cursor = Cursor::new(&short_frame);
+    assert!(read_client_msg(&mut short_cursor).is_err());
 }

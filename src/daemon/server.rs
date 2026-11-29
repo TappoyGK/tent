@@ -102,11 +102,18 @@ impl DaemonPane {
 const DAEMON_CONTINUATION_MAX_BYTES: usize = 64 * 1024;
 
 /// デーモン側で端末状態を追跡する `Terminal` を生成する（未完了シーケンス追跡を有効化）
-pub(super) fn new_daemon_terminal(cols: u16, rows: u16) -> Result<Terminal, ghostty_vt::Error> {
+pub(super) fn new_daemon_terminal(
+    cols: u16,
+    rows: u16,
+    scrollback_bytes: usize,
+) -> Result<Terminal, ghostty_vt::Error> {
     let mut terminal = Terminal::new(TerminalOptions {
         cols: cols.max(10),
         rows: rows.max(4),
-        max_scrollback: crate::config::AppConfig::current().scrollback_bytes,
+        max_scrollback: scrollback_bytes.clamp(
+            crate::config::MIN_SCROLLBACK_BYTES,
+            crate::config::MAX_SCROLLBACK_BYTES,
+        ),
     })?;
     terminal.set_continuation_max_bytes(DAEMON_CONTINUATION_MAX_BYTES)?;
     Ok(terminal)
@@ -423,8 +430,20 @@ fn handle_client_connection(mut reader_stream: UnixStream, state: Arc<Mutex<Daem
                 cols,
                 rows,
                 cwd,
+                shell,
+                scrollback_bytes,
             } => {
-                spawn_daemon_pane(Arc::clone(&state), pane_id, cols, rows, PathBuf::from(cwd));
+                let scrollback = usize::try_from(scrollback_bytes)
+                    .unwrap_or(crate::config::MAX_SCROLLBACK_BYTES);
+                spawn_daemon_pane(
+                    Arc::clone(&state),
+                    pane_id,
+                    cols,
+                    rows,
+                    PathBuf::from(cwd),
+                    shell,
+                    scrollback,
+                );
             }
             ClientMsg::Input { pane_id, data } => {
                 if let Ok(st) = state.lock()
@@ -530,6 +549,8 @@ fn spawn_daemon_pane(
     cols: u16,
     rows: u16,
     cwd: PathBuf,
+    shell: String,
+    scrollback_bytes: usize,
 ) {
     let pty_system = native_pty_system();
     let Ok(pair) = pty_system.openpty(PtySize {
@@ -541,7 +562,11 @@ fn spawn_daemon_pane(
         return;
     };
 
-    let shell = crate::config::AppConfig::current().resolve_valid_shell();
+    let shell = if shell.trim().is_empty() {
+        "/bin/zsh".to_string()
+    } else {
+        shell
+    };
     let mut cmd = CommandBuilder::new(&shell);
     if cwd.is_dir() {
         cmd.cwd(&cwd);
@@ -615,7 +640,7 @@ fn spawn_daemon_pane(
             }
         });
 
-    let Ok(terminal) = new_daemon_terminal(cols, rows) else {
+    let Ok(terminal) = new_daemon_terminal(cols, rows, scrollback_bytes) else {
         return;
     };
 

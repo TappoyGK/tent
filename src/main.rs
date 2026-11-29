@@ -684,8 +684,6 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--daemon") => {
-            // 設定ファイルの解析警告は GUI 側のみ config.log へ記録し、デーモンとの二重記録を防ぐ
-            config::silence_config_log_file();
             let sock_path = args
                 .next()
                 .map(PathBuf::from)
@@ -704,7 +702,7 @@ fn main() {
     }
 
     // GUI 起動時に設定ファイルを読み込み、無効な shell 指定があれば config.log へ記録する
-    let _ = config::AppConfig::current().resolve_valid_shell();
+    let _ = config::AppConfig::current().resolved_shell();
     let proxy = AppProxy::new();
     let app = TentApp::new(proxy.clone());
     platform::run_app(proxy, app);

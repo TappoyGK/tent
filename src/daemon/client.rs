@@ -127,12 +127,22 @@ impl DaemonClient {
         })
     }
 
-    pub fn spawn_pane(&self, pane_id: PaneId, cols: u16, rows: u16, cwd: &Path) {
+    pub fn spawn_pane(
+        &self,
+        pane_id: PaneId,
+        cols: u16,
+        rows: u16,
+        cwd: &Path,
+        shell: &str,
+        scrollback_bytes: usize,
+    ) {
         let _ = self.cmd_tx.send(ClientMsg::Spawn {
             pane_id,
             cols,
             rows,
             cwd: cwd.to_string_lossy().into_owned(),
+            shell: shell.to_string(),
+            scrollback_bytes: scrollback_bytes as u64,
         });
     }
 
