@@ -87,30 +87,38 @@ scrollback_bytes = 1000000 # スクロールバック上限（バイト数、範
 > [!NOTE]
 > - `Cmd+=` / `Cmd+-` によるフォントサイズ変更はフォーカス中のターミナルペイン単位で動作し、セッション終了時にはリセットされます（永続的な既定サイズは `[font] size` で設定します）。ペインの分割やウィンドウ縮小で 10 列 × 4 行未満になった場合、フォントサイズは自動縮小せずペイン矩形内でクリップされます。
 > - `[colors]` と `[font] family` はターミナルペイン本体と IME プリエディットに適用されます（サイドバーやステータスバー等の UI クロームは固定テーマです）。
-> - `[terminal]`（`shell` / `scrollback_bytes`）の変更は `Cmd+Opt+R` で GUI を再起動したあと、新しく開くペインから反映されます（すでに開いているペインは作成時の設定のまま維持されます）。
+> - `[terminal]`（`shell` / `scrollback_bytes`）の変更は `Cmd+Opt+R` で GUI を再起動したあと、新しく開くペインから反映されます（すでに開いているペインは作成時の設定のまま維持されます）。なお、旧バージョンのデーモンに接続中でステータスバーに **「Upgrade」** ボタンが表示されている間は、デーモンをアップグレードするまで `[terminal]` の設定は反映されません。
 > - 設定ファイルの構文エラーや存在しないフォント名・シェル指定などの警告は `~/Library/Logs/TenT/config.log` に記録されます。
 
 ## 構成
 
 ```text
 src/
-├── main.rs            # エントリポイント・イベントループ・アプリ状態
-├── app_events.rs      # winit ウィンドウイベント処理
-├── app_shortcuts.rs   # ショートカットディスパッチ
-├── browser.rs         # WKWebView ライフサイクル・スワイプ・スナップショット
+├── main.rs            # エントリポイント・アプリ初期化・メイン状態管理
+├── app_events.rs      # ウィンドウ・入力・マウスイベント処理
+├── app_handler.rs     # イベントループハンドラ・デーモンイベント反映・再描画制御
+├── app_shortcuts.rs   # ショートカットディスパッチ・ペイン内検索・URL バー編集
+├── app_state.rs       # 選択・ドラッグ・検索・タイマー等の UI 状態構造体
+├── config.rs          # config.toml 読み込み・テーマ配色・シェル検証・設定ログ
+├── hook_cli.rs        # AI エージェント監視フック CLI（`tent hook`）
 ├── key_map.rs         # キー入力・US/JIS レイアウト対応
 ├── layout.rs          # ウィンドウ・サイドバー・ステータスバーのレイアウト計算
-├── macos.rs           # macOS 固有処理（CWD 取得・D&D・バッテリー/Wi-Fi・通知）
 ├── state.rs           # セッション状態の永続化（state.conf）
-├── daemon/            # 常駐 PTY デーモン（Unix ソケット・プロトコル v3）
+├── browser/           # WKWebView ライフサイクル・スワイプ・ショートカット監視
+├── daemon/            # 常駐 PTY デーモン（Unix ソケット・プロトコル管理）
+├── macos/             # macOS 固有処理（CWD 取得・D&D・バッテリー/Wi-Fi・通知）
+├── platform/          # macOS ネイティブ AppKit ウィンドウ・NSTextField・IME 統合
 ├── renderer/          # wgpu / glyphon による描画（ペイン・サイドバー・バー・ヘルプ）
 ├── slot/              # 10 スロット・分割ツリー・セッション復旧
-└── terminal_pane/     # ghostty-vt ラッパー・スナップショット・テキスト選択
+└── terminal_pane/     # ghostty-vt ラッパー・スナップショット・テキスト選択・検索
 ```
 
 ## データ・ログの保存先
 
-- セッション設定・ソケット: `~/Library/Application Support/TenT/`
+- セッション状態: `~/.config/tent/state.conf`
+- デーモンソケット: `~/.config/tent/daemon.sock`
+- 設定ファイル: `~/Library/Application Support/TenT/config.toml`（フォールバック: `~/.config/tent/config.toml`）
+- 設定警告ログ: `~/Library/Logs/TenT/config.log`
 - パニックログ: `~/Library/Logs/TenT/panic.log`
 
 ## リリース・開発手順

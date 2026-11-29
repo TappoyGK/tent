@@ -17,6 +17,13 @@ pub(super) enum ClientMsg {
         shell: String,
         scrollback_bytes: u64,
     },
+    /// v5 以前の旧デーモン接続中に使う旧形式の Spawn（cwd が壊れないよう互換維持）
+    SpawnLegacy {
+        pane_id: PaneId,
+        cols: u16,
+        rows: u16,
+        cwd: String,
+    },
     Input {
         pane_id: PaneId,
         data: Vec<u8>,
@@ -114,6 +121,20 @@ pub(super) fn write_client_msg(w: &mut impl Write, msg: &ClientMsg) -> io::Resul
             p.extend_from_slice(cwd_b);
             p.extend_from_slice(&(shell_b.len() as u32).to_le_bytes());
             p.extend_from_slice(shell_b);
+            write_frame(w, TAG_SPAWN, &p)
+        }
+        ClientMsg::SpawnLegacy {
+            pane_id,
+            cols,
+            rows,
+            cwd,
+        } => {
+            let cwd_b = cwd.as_bytes();
+            let mut p = Vec::with_capacity(8 + 2 + 2 + cwd_b.len());
+            p.extend_from_slice(&pane_id.to_le_bytes());
+            p.extend_from_slice(&cols.to_le_bytes());
+            p.extend_from_slice(&rows.to_le_bytes());
+            p.extend_from_slice(cwd_b);
             write_frame(w, TAG_SPAWN, &p)
         }
         ClientMsg::Input { pane_id, data } => {

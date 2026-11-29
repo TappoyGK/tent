@@ -553,11 +553,38 @@ fn test_client_spawn_protocol_roundtrip_carries_shell_and_scrollback() {
         } if cwd == "/Users/tappoy/日本語パス" && shell == "/opt/homebrew/bin/fish"
     ));
 
-    // 旧プロトコル形式の短い Spawn フレームはエラーとして拒否されること
-    let mut short_frame = Vec::new();
-    short_frame.push(0x02); // TAG_SPAWN
-    short_frame.extend_from_slice(&12u32.to_le_bytes());
-    short_frame.extend_from_slice(&[0u8; 12]);
-    let mut short_cursor = Cursor::new(&short_frame);
-    assert!(read_client_msg(&mut short_cursor).is_err());
+    // 旧プロトコル形式（v5 以前）の SpawnLegacy が旧バイナリ形式（12B ヘッダ + cwd）で書き出されること
+    let mut legacy_buf = Vec::new();
+    write_client_msg(
+        &mut legacy_buf,
+        &ClientMsg::SpawnLegacy {
+            pane_id: 7,
+            cols: 80,
+            rows: 24,
+            cwd: "/Users/tappoy/proj/myterm".to_string(),
+        },
+    )
+    .unwrap();
+    // 5B フレームヘッダ + 12B (pane_id/cols/rows) + cwd バイト列
+    assert_eq!(&legacy_buf[17..], b"/Users/tappoy/proj/myterm");
+    // 現実的な長さの旧形式フレームは v6 パーサではエラーとして拒否されること
+    let mut legacy_cursor = Cursor::new(&legacy_buf);
+    assert!(read_client_msg(&mut legacy_cursor).is_err());
+
+    // truncated spawn cwd / truncated spawn shell の各エラー経路も拒否されること
+    let mut trunc_cwd = Vec::new();
+    trunc_cwd.push(0x02);
+    trunc_cwd.extend_from_slice(&28u32.to_le_bytes());
+    let mut p_cwd = vec![0u8; 28];
+    p_cwd[20..24].copy_from_slice(&100u32.to_le_bytes()); // cwd_len = 100 > 残り
+    trunc_cwd.extend_from_slice(&p_cwd);
+    assert!(read_client_msg(&mut Cursor::new(&trunc_cwd)).is_err());
+
+    let mut trunc_shell = Vec::new();
+    trunc_shell.push(0x02);
+    trunc_shell.extend_from_slice(&28u32.to_le_bytes());
+    let mut p_shell = vec![0u8; 28];
+    p_shell[24..28].copy_from_slice(&50u32.to_le_bytes()); // cwd_len = 0, shell_len = 50 > 残り
+    trunc_shell.extend_from_slice(&p_shell);
+    assert!(read_client_msg(&mut Cursor::new(&trunc_shell)).is_err());
 }

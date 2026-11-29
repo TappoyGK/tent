@@ -445,6 +445,22 @@ fn handle_client_connection(mut reader_stream: UnixStream, state: Arc<Mutex<Daem
                     scrollback,
                 );
             }
+            ClientMsg::SpawnLegacy {
+                pane_id,
+                cols,
+                rows,
+                cwd,
+            } => {
+                spawn_daemon_pane(
+                    Arc::clone(&state),
+                    pane_id,
+                    cols,
+                    rows,
+                    PathBuf::from(cwd),
+                    String::new(),
+                    crate::config::DEFAULT_SCROLLBACK_BYTES,
+                );
+            }
             ClientMsg::Input { pane_id, data } => {
                 if let Ok(st) = state.lock()
                     && let Some(dp) = st.panes.get(&pane_id)
@@ -562,11 +578,8 @@ fn spawn_daemon_pane(
         return;
     };
 
-    let shell = if shell.trim().is_empty() {
-        "/bin/zsh".to_string()
-    } else {
-        shell
-    };
+    // GUI から受け取った shell が実行不可（削除された等）の場合も空ペインにせず既定シェルへフォールバックする
+    let shell = crate::config::resolve_valid_shell_from(Some(&shell));
     let mut cmd = CommandBuilder::new(&shell);
     if cwd.is_dir() {
         cmd.cwd(&cwd);
