@@ -49,8 +49,17 @@ impl ApplicationHandler for TentApp {
         let size = window.inner_size();
         let layout = AppLayout::compute(size.width, size.height, scale, self.sidebar_state);
 
-        let renderer = Renderer::new(window.surface_target(), size.width, size.height, scale)
-            .expect("failed to initialize wgpu renderer");
+        let cfg = crate::config::AppConfig::current();
+
+        let renderer = Renderer::new(
+            window.surface_target(),
+            size.width,
+            size.height,
+            scale,
+            cfg.font_family.clone(),
+            cfg.font_size,
+        )
+        .expect("failed to initialize wgpu renderer");
 
         // デーモンへ接続（未起動なら自動デタッチ起動）し、生きたペインをすべて再接続
         // スリープや描画停止中に GUI 側キューが際限なく膨張するのを防ぐため有界チャネルを使用し、
@@ -429,7 +438,11 @@ impl ApplicationHandler for TentApp {
             self.last_autoscroll = now;
             if let Some(sel) = &self.selection {
                 let pid = sel.pane_id;
-                let cell_h = self.renderer.as_ref().map(|r| r.cell_h).unwrap_or(20.0);
+                let cell_h = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| r.pane_cell_size(pid).1)
+                    .unwrap_or(20.0);
                 let delta = selection_autoscroll_delta(self.cursor_pos.1, sel.pane_rect, cell_h);
                 let mut moved = false;
                 if delta != 0

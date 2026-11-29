@@ -17,6 +17,8 @@ bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 chrono = "0.4"
 libc = "0.2"
+toml = { version = "1.2", default-features = false, features = ["parse", "std", "serde"] }
+ttf-parser = { version = "0.25", default-features = false }
 wry = { version = "0.58", default-features = false, features = ["devtools", "os-webview"] }
 block2 = "0.6"
 objc2 = "0.6"

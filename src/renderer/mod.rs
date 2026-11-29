@@ -54,6 +54,9 @@ struct CachedMainSpan {
 struct CachedPaneVisual {
     generation: u64,
     width_px: u32,
+    font_size_px: f32,
+    cell_w: f32,
+    cell_h: f32,
     snapshot: MainScreenSnapshot,
     /// 行単位のテキストキャッシュ（dirty な行のみ再シェイプ）
     row_spans: Vec<Vec<CachedMainSpan>>,
@@ -89,9 +92,16 @@ pub struct Renderer {
     atlas: TextAtlas,
     text_renderer: TextRenderer,
 
+    pub font_family: String,
+    pub default_font_size_pt: f32,
     pub font_size_px: f32,
     pub cell_w: f32,
     pub cell_h: f32,
+    last_scale_factor: f32,
+    /// ペイン個別の論理フォントサイズ（pt）。既定値と同じペインは保持しない。
+    pane_font_sizes: HashMap<PaneId, f32>,
+    /// 物理フォントサイズ（丸め px）ごとのセル寸法キャッシュ（O(1) 参照）
+    cell_metrics_cache: HashMap<u32, (f32, f32)>,
 
     // ペインごとの行単位メイン画面テキストキャッシュ
     pane_cache: HashMap<PaneId, CachedPaneVisual>,
@@ -147,6 +157,8 @@ impl Renderer {
         width: u32,
         height: u32,
         scale_factor: f32,
+        font_family: String,
+        font_size_pt: f32,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let width = width.max(1);
         let height = height.max(1);
@@ -370,7 +382,17 @@ impl Renderer {
         let mut font_db = glyphon::fontdb::Database::new();
         font_db.load_system_fonts();
         let mut font_system = FontSystem::new_with_locale_and_db("ja-JP".to_string(), font_db);
-        font_system.db_mut().set_monospace_family("Menlo");
+        let font_family = match resolve_monospace_font_family(&mut font_system, &font_family) {
+            Some(canonical) => canonical,
+            None => {
+                crate::config::log_config_warning(&format!(
+                    "TenT: configured font family `{font_family}` is not an installed monospace font, falling back to `{}`",
+                    crate::config::DEFAULT_FONT_FAMILY
+                ));
+                crate::config::DEFAULT_FONT_FAMILY.to_string()
+            }
+        };
+        font_system.db_mut().set_monospace_family(&font_family);
         let swash_cache = SwashCache::new();
         let glyphon_cache = Cache::new(&device);
         let mut viewport = Viewport::new(&device, &glyphon_cache);
@@ -379,8 +401,10 @@ impl Renderer {
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
-        let font_size_px = (13.5 * scale_factor).round().max(10.0);
-        let (cell_w, cell_h) = measure_mono_cell(&mut font_system, font_size_px);
+        let font_size_px = (font_size_pt * scale_factor).round().max(8.0);
+        let (cell_w, cell_h) = measure_mono_cell(&mut font_system, &font_family, font_size_px);
+        let mut cell_metrics_cache = HashMap::new();
+        cell_metrics_cache.insert(font_size_px.round() as u32, (cell_w, cell_h));
 
         let card_font_size = (11.0 * scale_factor).round().max(9.0);
         let card_metrics = Metrics::new(card_font_size, (card_font_size * 1.35).ceil());
@@ -449,9 +473,14 @@ impl Renderer {
             viewport,
             atlas,
             text_renderer,
+            font_family,
+            default_font_size_pt: font_size_pt,
             font_size_px,
             cell_w,
             cell_h,
+            last_scale_factor: scale_factor,
+            pane_font_sizes: HashMap::new(),
+            cell_metrics_cache,
             pane_cache: HashMap::new(),
             ime_preedit_spans: Vec::new(),
             cached_ime_preedit: String::new(),
@@ -489,6 +518,7 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32, scale_factor: f32) {
         let width = width.max(1);
         let height = height.max(1);
+        self.last_scale_factor = scale_factor;
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
@@ -502,10 +532,10 @@ impl Renderer {
         self.viewport
             .update(&self.queue, Resolution { width, height });
 
-        let new_font_size = (13.5 * scale_factor).round().max(10.0);
+        let new_font_size = (self.default_font_size_pt * scale_factor).round().max(8.0);
         if (new_font_size - self.font_size_px).abs() > 0.1 {
             self.font_size_px = new_font_size;
-            let (cw, ch) = measure_mono_cell(&mut self.font_system, self.font_size_px);
+            let (cw, ch) = self.measure_cell_cached(self.font_size_px);
             self.cell_w = cw;
             self.cell_h = ch;
             self.pane_cache.clear();
@@ -528,6 +558,94 @@ impl Renderer {
         self.help_cache_key = (0, 0);
     }
 
+    fn measure_cell_cached(&mut self, font_size_px: f32) -> (f32, f32) {
+        let key = font_size_px.round().max(8.0) as u32;
+        if let Some(&dims) = self.cell_metrics_cache.get(&key) {
+            return dims;
+        }
+        let dims = measure_mono_cell(&mut self.font_system, &self.font_family, key as f32);
+        self.cell_metrics_cache.insert(key, dims);
+        dims
+    }
+
+    pub fn measure_cell_for_pt(&mut self, pt: f32, scale_factor: f32) -> (f32, f32) {
+        let px = (pt * scale_factor).round().max(8.0);
+        self.measure_cell_cached(px)
+    }
+
+    pub fn pane_font_size_pt(&self, pane_id: PaneId) -> f32 {
+        self.pane_font_sizes
+            .get(&pane_id)
+            .copied()
+            .unwrap_or(self.default_font_size_pt)
+    }
+
+    pub(super) fn pane_font_metrics(
+        &mut self,
+        pane_id: PaneId,
+        scale_factor: f32,
+    ) -> (f32, f32, f32) {
+        let pt = self.pane_font_size_pt(pane_id);
+        let px = (pt * scale_factor).round().max(8.0);
+        let (cw, ch) = self.measure_cell_cached(px);
+        (px, cw, ch)
+    }
+
+    /// 指定ペインの現在のセル寸法（幅・高さ）を返す
+    pub fn pane_cell_size(&self, pane_id: PaneId) -> (f32, f32) {
+        if let Some(cached) = self.pane_cache.get(&pane_id) {
+            return (cached.cell_w, cached.cell_h);
+        }
+        if let Some(&pt) = self.pane_font_sizes.get(&pane_id) {
+            let key = (pt * self.last_scale_factor).round().max(8.0) as u32;
+            if let Some(&dims) = self.cell_metrics_cache.get(&key) {
+                return dims;
+            }
+        }
+        (self.cell_w, self.cell_h)
+    }
+
+    /// 指定ペインの論理フォントサイズ（pt）を即座に変更し、対象ペインのキャッシュだけを破棄する。
+    pub fn set_pane_font_size_pt(
+        &mut self,
+        pane_id: PaneId,
+        next_pt: f32,
+        scale_factor: f32,
+    ) -> Option<Option<(f32, f32)>> {
+        self.last_scale_factor = scale_factor;
+        let prev_pt = self.pane_font_size_pt(pane_id);
+        if (prev_pt - next_pt).abs() < 0.01 {
+            return None;
+        }
+        let custom = if (next_pt - self.default_font_size_pt).abs() < 0.01 {
+            self.pane_font_sizes.remove(&pane_id);
+            None
+        } else {
+            self.pane_font_sizes.insert(pane_id, next_pt);
+            let px = (next_pt * scale_factor).round().max(8.0);
+            Some(self.measure_cell_cached(px))
+        };
+        self.pane_cache.remove(&pane_id);
+        self.cached_ime_preedit.clear();
+        Some(custom)
+    }
+
+    /// スケール変更時に対象ペインのカスタムセル寸法を再計算する
+    pub fn custom_cell_size_for_pane(
+        &mut self,
+        pane_id: PaneId,
+        scale_factor: f32,
+    ) -> Option<(f32, f32)> {
+        let pt = self.pane_font_sizes.get(&pane_id).copied()?;
+        let px = (pt * scale_factor).round().max(8.0);
+        Some(self.measure_cell_cached(px))
+    }
+
+    /// 閉じられたペインの個別フォントサイズ記録を破棄する
+    pub fn remove_pane_font_size(&mut self, pane_id: PaneId) {
+        self.pane_font_sizes.remove(&pane_id);
+    }
+
     /// 描画を実行し、フォーカス中ペインのカーソル物理矩形と再描画要求を返す
     pub fn render(
         &mut self,
@@ -544,7 +662,7 @@ impl Renderer {
         // 1. アクティブスロットの全ペインを行単位 dirty 追跡で差分更新
         let active_pane_rects =
             workspace.slots[active_idx].compute_pane_rects(layout.main_inner_rect, pane_gap);
-        self.update_active_pane_cache(workspace, active_idx, &active_pane_rects);
+        self.update_active_pane_cache(workspace, active_idx, &active_pane_rects, scale_factor);
 
         // 2. 展開されている列の非アクティブスロットのみ縮小プレビューを最新化
         for (i, slot) in workspace.slots.iter_mut().enumerate() {
@@ -673,7 +791,6 @@ impl Renderer {
 
         // TextArea 構築
         let mut text_areas: Vec<TextArea> = Vec::with_capacity(256);
-        let wide_pad_x = ((self.cell_w * 2.0 - self.font_size_px) * 0.5).max(0.0);
 
         status_bar::push_status_bar_text_areas(
             &self.main_status_buffer,
@@ -695,14 +812,11 @@ impl Renderer {
         );
         main_pane::push_main_pane_text_areas(
             &self.pane_cache,
-            self.cell_w,
-            self.cell_h,
             &self.ime_preedit_spans,
             layout,
             &active_pane_rects,
             overlays,
             &main_res,
-            wide_pad_x,
             &mut text_areas,
         );
         footer::push_footer_text_areas(
@@ -847,5 +961,132 @@ impl Renderer {
             cursor_area,
             needs_redraw: false,
         }
+    }
+}
+
+fn face_has_outline_and_unicode_ascii(data: &[u8], index: u32) -> bool {
+    let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        return false;
+    };
+    let has_outline = face.tables().glyf.is_some() || face.tables().cff.is_some();
+    if !has_outline {
+        return false;
+    }
+    let Some(cmap) = face.tables().cmap else {
+        return false;
+    };
+    cmap.subtables.into_iter().any(|st| {
+        st.is_unicode()
+            && st.glyph_index('i' as u32).is_some()
+            && st.glyph_index('M' as u32).is_some()
+    })
+}
+
+/// 指定ファミリー名がインストール済み・アウトラインあり・Unicode ASCII 対応かつ実描画で等幅（`i` と `M` の幅が一致）なら
+/// 正規ファミリー名を返す。ビットマップ専用・記号フォント・比例フォント・未検出の場合は `None` を返す。
+fn resolve_monospace_font_family(font_system: &mut FontSystem, requested: &str) -> Option<String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return None;
+    }
+    let mut exact: Option<String> = None;
+    let mut ci_match: Option<String> = None;
+    for face in font_system.db().faces() {
+        for (name, _) in &face.families {
+            if name == requested {
+                exact = Some(name.clone());
+                break;
+            }
+            if ci_match.is_none() && name.eq_ignore_ascii_case(requested) {
+                ci_match = Some(name.clone());
+            }
+        }
+        if exact.is_some() {
+            break;
+        }
+    }
+    let canonical = exact.or(ci_match)?;
+
+    // シェイプ前にアウトライン（glyf/CFF）と Unicode cmap（'i'/'M'）を検証し、
+    // ビットマップ専用フォント（swash でのオーバーフロー回避）や記号フォント（Webdings 等）を除外する
+    let candidate_ids: Vec<_> = font_system
+        .db()
+        .faces()
+        .filter(|face| face.families.iter().any(|(name, _)| name == &canonical))
+        .map(|face| face.id)
+        .collect();
+    let has_usable_face = candidate_ids.into_iter().any(|id| {
+        font_system
+            .db()
+            .with_face_data(id, face_has_outline_and_unicode_ascii)
+            .unwrap_or(false)
+    });
+    if !has_usable_face {
+        return None;
+    }
+
+    let measure_str = |fs: &mut FontSystem, text: &str| -> f32 {
+        let mut buf = Buffer::new(fs, Metrics::new(16.0, 20.0));
+        buf.set_wrap(Wrap::None);
+        buf.set_size(Some(2000.0), Some(40.0));
+        buf.set_text(
+            text,
+            &glyphon::Attrs::new().family(glyphon::Family::Name(&canonical)),
+            glyphon::Shaping::Basic,
+            None,
+        );
+        buf.shape_until_scroll(fs, false);
+        buf.layout_runs()
+            .next()
+            .map(|r| r.line_w)
+            .unwrap_or_default()
+    };
+
+    let w_i = measure_str(font_system, "iiiiiiiiii");
+    let w_m = measure_str(font_system, "MMMMMMMMMM");
+    if w_i > 0.0 && (w_i - w_m).abs() <= 0.5 {
+        Some(canonical)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_monospace_font_family_canonicalizes_and_rejects_non_mono() {
+        let mut db = glyphon::fontdb::Database::new();
+        db.load_system_fonts();
+        let mut fs = FontSystem::new_with_locale_and_db("ja-JP".to_string(), db);
+        // 大文字小文字が異なる指定は正規表記へ正規化され、Monaco / Courier も等幅として通ること
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "menlo").as_deref(),
+            Some("Menlo")
+        );
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "Monaco").as_deref(),
+            Some("Monaco")
+        );
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "Courier").as_deref(),
+            Some("Courier")
+        );
+        // 存在しないフォント・比例フォント・記号フォント・ビットマップフォントはパニックせず拒否されること
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "NoSuchFontXYZ"),
+            None
+        );
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "Hiragino Sans"),
+            None
+        );
+        assert_eq!(resolve_monospace_font_family(&mut fs, "Osaka"), None);
+        assert_eq!(resolve_monospace_font_family(&mut fs, "Webdings"), None);
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "GB18030 Bitmap"),
+            None
+        );
     }
 }

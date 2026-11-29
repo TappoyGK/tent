@@ -24,6 +24,17 @@ fn is_native_text_field_focused(win: &objc2_app_kit::NSWindow) -> bool {
         .is_some_and(|fr| crate::platform::is_url_field_or_editor(win, &fr))
 }
 
+#[cfg(target_os = "macos")]
+fn is_terminal_first_responder(win: &objc2_app_kit::NSWindow) -> bool {
+    win.firstResponder().is_some_and(|fr| {
+        let obj: &objc2::runtime::NSObject = &fr;
+        obj.class()
+            .name()
+            .to_string_lossy()
+            .contains("TentMetalView")
+    })
+}
+
 /// WKWebView にフォーカスがある間も TenT のグローバルショートカット
 /// （Cmd+1..0, Cmd+B, Cmd+Shift+B, Cmd+L, Cmd+R, Cmd+D, Cmd+W 等）を受け取り、
 /// 分割内のブラウザクリックでもペインフォーカスを同期するための macOS AppKit モニタ
@@ -275,7 +286,19 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                 let opt = flags.contains(NSEventModifierFlags::Option);
                 let key_code = event.keyCode();
 
-                if let Some(shortcut) = match_macos_keycode_shortcut(key_code, shift, opt) {
+                let shortcut = match_macos_keycode_shortcut(key_code, shift, opt).or_else(|| {
+                    if !opt {
+                        let ch = event.charactersIgnoringModifiers().map(|s| s.to_string());
+                        match ch.as_deref() {
+                            Some("+") | Some("=") => Some(AppShortcut::FontSizeIncrease),
+                            Some("-") if !shift => Some(AppShortcut::FontSizeDecrease),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                });
+                if let Some(shortcut) = shortcut {
                     // ネイティブ URL バー（NSTextField）編集中は Cmd+←/→ を行頭/行末移動へ譲る
                     if matches!(
                         shortcut,
@@ -283,6 +306,19 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                     ) && let Some(mtm) = MainThreadMarker::new()
                         && let Some(win) = event.window(mtm)
                         && is_native_text_field_focused(&win)
+                    {
+                        return event_ptr.as_ptr();
+                    }
+                    // ターミナル以外（WKWebView / NSTextField）にフォーカスがあるときは
+                    // フォントサイズ系ショートカットを飲み込まず対象ビューへそのまま渡す
+                    if matches!(
+                        shortcut,
+                        AppShortcut::FontSizeIncrease
+                            | AppShortcut::FontSizeDecrease
+                            | AppShortcut::FontSizeReset
+                    ) && let Some(mtm) = MainThreadMarker::new()
+                        && let Some(win) = event.window(mtm)
+                        && !is_terminal_first_responder(&win)
                     {
                         return event_ptr.as_ptr();
                     }
@@ -345,6 +381,7 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
             0x02 => Some(AppShortcut::SplitHorizontal), // D
             0x0B => Some(AppShortcut::SplitBrowser),    // B
             0x2C => Some(AppShortcut::ToggleHelp),      // ? (Shift+/)
+            0x1D => Some(AppShortcut::FontSizeReset),   // Shift+0
             _ => None,
         };
     }
@@ -352,6 +389,7 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
         return match key_code {
             0x12 => Some(AppShortcut::ToggleCol(0)),               // 1
             0x13 => Some(AppShortcut::ToggleCol(1)),               // 2
+            0x1D => Some(AppShortcut::FontSizeReset),              // Opt+0
             0x0F => Some(AppShortcut::RestartApp),                 // R
             0x7B => Some(AppShortcut::FocusPane(FocusDir::Left)),  // Left
             0x7C => Some(AppShortcut::FocusPane(FocusDir::Right)), // Right
@@ -386,6 +424,8 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
         0x21 => Some(AppShortcut::FocusPane(FocusDir::Prev)), // [
         0x1E => Some(AppShortcut::FocusPane(FocusDir::Next)), // ]
         0x03 => Some(AppShortcut::Find),                      // F
+        0x45 => Some(AppShortcut::FontSizeIncrease),          // Numpad +
+        0x4E => Some(AppShortcut::FontSizeDecrease),          // Numpad -
         _ => None,
     }
 }

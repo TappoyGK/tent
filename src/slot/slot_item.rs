@@ -245,13 +245,14 @@ impl Slot {
         if let Some(root) = &self.root {
             root.compute_rects(area, gap, &mut rects);
         }
-        let cw_px = cell_w.round().max(1.0) as u32;
-        let ch_px = cell_h.round().max(1.0) as u32;
         if let Some(root) = &mut self.root {
             for (pid, rect) in rects {
-                let cols = (rect.w / cell_w).floor().max(10.0) as u16;
-                let rows = (rect.h / cell_h).floor().max(4.0) as u16;
                 if let Some(pane) = root.terminal_pane_mut(pid) {
+                    let (cw, ch) = pane.custom_cell_size.unwrap_or((cell_w, cell_h));
+                    let cols = (rect.w / cw).floor().max(10.0) as u16;
+                    let rows = (rect.h / ch).floor().max(4.0) as u16;
+                    let cw_px = cw.round().max(1.0) as u32;
+                    let ch_px = ch.round().max(1.0) as u32;
                     pane.resize(cols, rows, cw_px, ch_px);
                 }
             }

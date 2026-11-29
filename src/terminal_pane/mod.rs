@@ -109,6 +109,8 @@ pub struct TerminalPane {
     pub cols: u16,
     pub rows: u16,
     last_cell_px: (u32, u32),
+    /// ペイン個別フォントサイズ適用時のセル寸法（未設定時は既定セル寸法を使用）
+    pub custom_cell_size: Option<(f32, f32)>,
     pub cwd: PathBuf,
     pub folder_name: String,
     pub last_output_at: DateTime<Local>,
@@ -158,20 +160,21 @@ pub struct TerminalPane {
 
 impl TerminalPane {
     fn apply_default_colors(terminal: &mut Terminal) {
+        let theme = crate::config::AppConfig::current().theme;
         let _ = terminal.set_default_bg_color(Some(RgbColor {
-            r: 0x16,
-            g: 0x18,
-            b: 0x1e,
+            r: theme.bg[0],
+            g: theme.bg[1],
+            b: theme.bg[2],
         }));
         let _ = terminal.set_default_fg_color(Some(RgbColor {
-            r: 0xd8,
-            g: 0xde,
-            b: 0xe9,
+            r: theme.fg[0],
+            g: theme.fg[1],
+            b: theme.fg[2],
         }));
         let _ = terminal.set_default_cursor_color(Some(RgbColor {
-            r: 0x88,
-            g: 0xc0,
-            b: 0xd0,
+            r: theme.cursor[0],
+            g: theme.cursor[1],
+            b: theme.cursor[2],
         }));
     }
 
@@ -179,7 +182,7 @@ impl TerminalPane {
         let mut terminal = Terminal::new(TerminalOptions {
             cols: cols.max(10),
             rows: rows.max(4),
-            max_scrollback: 1_000_000,
+            max_scrollback: crate::config::AppConfig::current().scrollback_bytes,
         })?;
         Self::apply_default_colors(&mut terminal);
         Ok(terminal)
@@ -210,6 +213,7 @@ impl TerminalPane {
             cols,
             rows,
             last_cell_px: (0, 0),
+            custom_cell_size: None,
             cwd: initial_cwd,
             folder_name,
             last_output_at: Local::now(),
@@ -289,6 +293,7 @@ impl TerminalPane {
             cols,
             rows,
             last_cell_px: (0, 0),
+            custom_cell_size: None,
             cwd,
             folder_name,
             last_output_at: Local::now(),
@@ -658,13 +663,12 @@ impl TerminalPane {
     /// 書き換え途中のチラつき（画面クリア直後の中間フレーム表示）を防ぐため、
     /// 解除されるまで（最大 1 秒）前の完成済みフレームを維持する。
     pub fn is_render_held(&mut self, now: Instant) -> bool {
-        let sync_on = self.terminal.mode(Mode::SYNC_OUTPUT).unwrap_or(false);
-        if !sync_on {
-            self.sync_hold_since = None;
-            return false;
+        if self.terminal.mode(Mode::SYNC_OUTPUT).unwrap_or(false) {
+            let started = *self.sync_hold_since.get_or_insert(now);
+            return now.duration_since(started) < SYNC_OUTPUT_MAX_HOLD;
         }
-        let started = *self.sync_hold_since.get_or_insert(now);
-        now.duration_since(started) < SYNC_OUTPUT_MAX_HOLD
+        self.sync_hold_since = None;
+        false
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {

@@ -410,10 +410,15 @@ impl TentApp {
         ) {
             self.close_url_bar_edit();
         }
-        // 検索バー編集中でも検索操作以外のナビゲーションを受けたら検索を閉じる
+        // 検索バー編集中でも検索操作・フォントサイズ変更以外のナビゲーションを受けたら検索を閉じる
         if !matches!(
             shortcut,
-            AppShortcut::Copy | AppShortcut::Paste | AppShortcut::Find
+            AppShortcut::Copy
+                | AppShortcut::Paste
+                | AppShortcut::Find
+                | AppShortcut::FontSizeIncrease
+                | AppShortcut::FontSizeDecrease
+                | AppShortcut::FontSizeReset
         ) {
             self.close_search();
         }
@@ -606,6 +611,15 @@ impl TentApp {
             }
             AppShortcut::Find => {
                 self.start_search();
+            }
+            AppShortcut::FontSizeIncrease => {
+                self.apply_focused_pane_font_size(Some(crate::config::FONT_SIZE_STEP_PT));
+            }
+            AppShortcut::FontSizeDecrease => {
+                self.apply_focused_pane_font_size(Some(-crate::config::FONT_SIZE_STEP_PT));
+            }
+            AppShortcut::FontSizeReset => {
+                self.apply_focused_pane_font_size(None);
             }
         }
     }

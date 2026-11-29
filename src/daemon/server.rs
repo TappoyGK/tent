@@ -106,7 +106,7 @@ pub(super) fn new_daemon_terminal(cols: u16, rows: u16) -> Result<Terminal, ghos
     let mut terminal = Terminal::new(TerminalOptions {
         cols: cols.max(10),
         rows: rows.max(4),
-        max_scrollback: 1_000_000,
+        max_scrollback: crate::config::AppConfig::current().scrollback_bytes,
     })?;
     terminal.set_continuation_max_bytes(DAEMON_CONTINUATION_MAX_BYTES)?;
     Ok(terminal)
@@ -541,7 +541,7 @@ fn spawn_daemon_pane(
         return;
     };
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = crate::config::AppConfig::current().resolve_valid_shell();
     let mut cmd = CommandBuilder::new(&shell);
     if cwd.is_dir() {
         cmd.cwd(&cwd);

@@ -310,19 +310,28 @@ impl PaneNode {
     }
 
     /// 指定軸におけるこのサブツリーの最小必要サイズを返す。
-    /// 内側の分割が持つ現在の `ratio` を保ったまま、すべての葉が `min_leaf` 以上になるための
-    /// 必要十分下限を計算する。
-    fn min_extent(&self, target_axis: SplitAxis, gap: f32, min_leaf: f32) -> f32 {
+    /// 内側の分割が持つ現在の `ratio` を保ったまま、各葉がそのペインのセル寸法（未設定時は `default_min_leaf`）
+    /// に基づく最小サイズ以上になるための必要十分下限を計算する。
+    fn min_extent(&self, target_axis: SplitAxis, gap: f32, default_min_leaf: f32) -> f32 {
         match self {
-            PaneNode::Leaf(_) => min_leaf,
+            PaneNode::Leaf(pane) => match pane {
+                Pane::Terminal(p) => match p.custom_cell_size {
+                    Some((cw, ch)) => match target_axis {
+                        SplitAxis::Vertical => cw * 10.0,
+                        SplitAxis::Horizontal => ch * 4.0,
+                    },
+                    None => default_min_leaf,
+                },
+                Pane::Browser(_) => default_min_leaf,
+            },
             PaneNode::Split {
                 axis,
                 ratio,
                 first,
                 second,
             } => {
-                let a = first.min_extent(target_axis, gap, min_leaf);
-                let b = second.min_extent(target_axis, gap, min_leaf);
+                let a = first.min_extent(target_axis, gap, default_min_leaf);
+                let b = second.min_extent(target_axis, gap, default_min_leaf);
                 if *axis == target_axis {
                     let r = ratio.clamp(0.01, 0.99);
                     gap + (a / r).max(b / (1.0 - r))
