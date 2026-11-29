@@ -3,7 +3,7 @@
 このプロジェクトの主な変更履歴を記録します。  
 フォーマットは [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に準拠し、バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-11-29
 
 ### Added
 - 内蔵ブラウザ（`WKWebView`）でのファイルダウンロードに対応（`~/Downloads` へ安全なファイル名・同名時連番付与で保存し、完了／失敗時に macOS ネイティブ通知を表示）
