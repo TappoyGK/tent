@@ -24,17 +24,6 @@ fn is_native_text_field_focused(win: &objc2_app_kit::NSWindow) -> bool {
         .is_some_and(|fr| crate::platform::is_url_field_or_editor(win, &fr))
 }
 
-#[cfg(target_os = "macos")]
-fn is_terminal_first_responder(win: &objc2_app_kit::NSWindow) -> bool {
-    win.firstResponder().is_some_and(|fr| {
-        let obj: &objc2::runtime::NSObject = &fr;
-        obj.class()
-            .name()
-            .to_string_lossy()
-            .contains("TentMetalView")
-    })
-}
-
 /// WKWebView にフォーカスがある間も TenT のグローバルショートカット
 /// （Cmd+1..0, Cmd+B, Cmd+Shift+B, Cmd+L, Cmd+R, Cmd+D, Cmd+W 等）を受け取り、
 /// 分割内のブラウザクリックでもペインフォーカスを同期するための macOS AppKit モニタ
@@ -318,8 +307,7 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                     {
                         return event_ptr.as_ptr();
                     }
-                    // ターミナル以外（WKWebView / NSTextField）にフォーカスがあるときは
-                    // フォントサイズ系ショートカットを飲み込まず対象ビューへそのまま渡す
+                    // ネイティブ URL バー（NSTextField）編集中はフォントサイズ／ズーム系ショートカットを透過する
                     if matches!(
                         shortcut,
                         AppShortcut::FontSizeIncrease
@@ -327,7 +315,7 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                             | AppShortcut::FontSizeReset
                     ) && let Some(mtm) = MainThreadMarker::new()
                         && let Some(win) = event.window(mtm)
-                        && !is_terminal_first_responder(&win)
+                        && is_native_text_field_focused(&win)
                     {
                         return event_ptr.as_ptr();
                     }

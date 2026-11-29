@@ -3,6 +3,12 @@
 このプロジェクトの主な変更履歴を記録します。  
 フォーマットは [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に準拠し、バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
+## [0.3.0] - 2026-11-29
+
+### Added
+- 内蔵ブラウザ（`WKWebView`）でのファイルダウンロードに対応（`~/Downloads` へ安全なファイル名・同名時連番付与で保存し、完了／失敗時に macOS ネイティブ通知を表示）
+- 内蔵ブラウザのページズーム（`Cmd+=` / `Cmd+-` / `Cmd+Shift+0` / `Cmd+Opt+0`）と、訪問履歴のローカル保存（`~/.config/tent/browser_history.tsv`）および `Cmd+L` URL バーでの履歴補完ポップアップ（`↑`/`↓`/`Tab`/クリック選択）を追加
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

@@ -63,6 +63,10 @@ pub enum AppEvent {
         pane_id: PaneId,
         url: String,
     },
+    BrowserPageCommitted {
+        pane_id: PaneId,
+        url: String,
+    },
     BrowserTitleChanged {
         pane_id: PaneId,
         title: String,
@@ -94,6 +98,7 @@ pub enum AppEvent {
         paths: Vec<PathBuf>,
         pos: Option<(f32, f32)>,
     },
+    UrlBarChanged(String),
     UrlBarSubmit(String),
     UrlBarCancel,
 }
