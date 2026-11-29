@@ -44,6 +44,45 @@ pub fn beep() {
     }
 }
 
+/// 起動時の `config.toml` 警告を macOS ネイティブの `NSAlert` ダイアログで通知する。
+/// `RUNTIME` 借用中（`resumed` 内）の再入を避け、メインウィンドウの初回描画後に表示するため
+/// ワンショット `NSTimer` 経由でメインスレッド RunLoop から実行する。
+#[cfg(target_os = "macos")]
+pub fn show_config_warning_dialog_async(title: String, body: String, log_path: PathBuf) {
+    use std::cell::RefCell;
+
+    use block2::RcBlock;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle};
+    use objc2_foundation::{NSString, NSTimer};
+
+    let payload = RefCell::new(Some((title, body, log_path)));
+    let block = RcBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
+        let Some((title, body, log_path)) = payload.borrow_mut().take() else {
+            return;
+        };
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(&title));
+        alert.setInformativeText(&NSString::from_str(&body));
+        alert.addButtonWithTitle(&NSString::from_str("OK"));
+        alert.addButtonWithTitle(&NSString::from_str("ログを開く"));
+        let resp = alert.runModal();
+        if resp == NSAlertSecondButtonReturn {
+            let _ = Command::new("open").arg(&log_path).spawn();
+        }
+    });
+    unsafe {
+        let _timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.05, false, &block);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_config_warning_dialog_async(_title: String, _body: String, _log_path: PathBuf) {}
+
 /// macOS 標準のシステムベル音（Glass）を非同期再生する
 pub fn play_system_bell() {
     thread::spawn(|| {

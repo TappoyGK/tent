@@ -1,9 +1,9 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 pub const DEFAULT_FONT_FAMILY: &str = "Menlo";
 pub const DEFAULT_FONT_SIZE_PT: f32 = 13.5;
@@ -20,8 +20,93 @@ const MAX_CONFIG_LOG_BYTES: u64 = 64 * 1024;
 #[cfg(not(test))]
 static CONFIG_LOG_ROTATED: AtomicBool = AtomicBool::new(false);
 
+/// 起動時の設定読み込み・検証で発生した警告の要約（GUI ダイアログ通知用）
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigWarningSummary {
+    /// `config.toml` の TOML 構文エラーにより全体が既定値へ戻ったか
+    pub has_parse_error: bool,
+    /// 発生した警告メッセージ一覧
+    pub warnings: Vec<String>,
+}
+
+static STARTUP_WARNINGS: OnceLock<Mutex<ConfigWarningSummary>> = OnceLock::new();
+
+fn record_startup_warning(msg: &str, is_parse_error: bool) {
+    #[cfg(not(test))]
+    {
+        let mutex = STARTUP_WARNINGS.get_or_init(|| Mutex::new(ConfigWarningSummary::default()));
+        if let Ok(mut summary) = mutex.lock() {
+            if is_parse_error {
+                summary.has_parse_error = true;
+            }
+            summary.warnings.push(msg.to_string());
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = (msg, is_parse_error, &STARTUP_WARNINGS);
+    }
+}
+
+/// 起動時に蓄積された設定警告を取り出してクリアする
+pub fn take_startup_warnings() -> ConfigWarningSummary {
+    let mutex = STARTUP_WARNINGS.get_or_init(|| Mutex::new(ConfigWarningSummary::default()));
+    mutex
+        .lock()
+        .map(|mut s| std::mem::take(&mut *s))
+        .unwrap_or_default()
+}
+
+/// 設定警告の要約から起動時ダイアログの `(タイトル, 本文)` を組み立てる。
+/// 警告がない場合は `None` を返す。
+pub fn build_config_warning_dialog(
+    summary: &ConfigWarningSummary,
+    log_path: &Path,
+) -> Option<(String, String)> {
+    if !summary.has_parse_error && summary.warnings.is_empty() {
+        return None;
+    }
+    let log_str = log_path.display();
+    if summary.has_parse_error {
+        let title = "config.toml を読み込めませんでした".to_string();
+        let body = format!(
+            "config.toml に構文エラーがあるため、すべての設定を既定値で起動しました。\n\n\
+             詳細（行・列・エラー内容）は以下のログファイルを確認してください：\n{log_str}"
+        );
+        return Some((title, body));
+    }
+
+    let count = summary.warnings.len();
+    let mut preview = String::new();
+    for msg in summary.warnings.iter().take(3) {
+        preview.push_str("• ");
+        preview.push_str(msg);
+        preview.push('\n');
+    }
+    if count > 3 {
+        preview.push_str(&format!("…他 {} 件\n", count - 3));
+    }
+    let title = "config.toml の設定に警告があります".to_string();
+    let body = format!(
+        "設定の一部に無効な項目があったため、該当項目を既定値へ戻して起動しました（{count} 件）。\n\n\
+         {preview}\n\
+         詳細は以下のログファイルを確認してください：\n{log_str}"
+    );
+    Some((title, body))
+}
+
 /// 設定・起動時の警告を標準エラーおよびログファイル（`~/Library/Logs/TenT/config.log`）へ記録する
 pub fn log_config_warning(msg: &str) {
+    record_startup_warning(msg, false);
+    write_config_warning_io(msg);
+}
+
+fn log_config_parse_error(msg: &str) {
+    record_startup_warning(msg, true);
+    write_config_warning_io(msg);
+}
+
+fn write_config_warning_io(msg: &str) {
     eprintln!("{msg}");
     #[cfg(not(test))]
     {
@@ -60,7 +145,6 @@ pub fn config_log_path_for_home(home: Option<&Path>) -> PathBuf {
     }
 }
 
-#[cfg(not(test))]
 pub fn config_log_path() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     config_log_path_for_home(home.as_deref())
@@ -206,7 +290,7 @@ impl AppConfig {
         let root: toml::Table = match toml::from_str(content) {
             Ok(table) => table,
             Err(err) => {
-                log_config_warning(&format!("TenT config.toml: parse error: {err}"));
+                log_config_parse_error(&format!("TenT config.toml: parse error: {err}"));
                 return cfg;
             }
         };
@@ -614,5 +698,45 @@ mod tests {
         let fallback_missing = resolve_valid_shell_from(Some("/no/such/shell/xyz"));
         assert_ne!(fallback_missing, "/no/such/shell/xyz");
         assert!(is_executable_file(Path::new(&fallback_missing)));
+    }
+
+    #[test]
+    fn test_build_config_warning_dialog() {
+        let log_path = Path::new("/Users/tester/Library/Logs/TenT/config.log");
+
+        // 警告なしなら None
+        assert_eq!(
+            build_config_warning_dialog(&ConfigWarningSummary::default(), log_path),
+            None
+        );
+
+        // 構文エラー時は全体が既定値になったこととログパスを含む
+        let parse_err = ConfigWarningSummary {
+            has_parse_error: true,
+            warnings: vec!["TenT config.toml: parse error: ...".to_string()],
+        };
+        let (title, body) = build_config_warning_dialog(&parse_err, log_path).unwrap();
+        assert!(title.contains("読み込めませんでした"));
+        assert!(body.contains("すべての設定を既定値"));
+        assert!(body.contains("/Users/tester/Library/Logs/TenT/config.log"));
+
+        // 個別警告（4 件）時は件数・先頭 3 件プレビュー・省略表記・ログパスを含む
+        let warn_summary = ConfigWarningSummary {
+            has_parse_error: false,
+            warnings: vec![
+                "warn 1".to_string(),
+                "warn 2".to_string(),
+                "warn 3".to_string(),
+                "warn 4".to_string(),
+            ],
+        };
+        let (w_title, w_body) = build_config_warning_dialog(&warn_summary, log_path).unwrap();
+        assert!(w_title.contains("警告"));
+        assert!(w_body.contains("4 件"));
+        assert!(w_body.contains("• warn 1"));
+        assert!(w_body.contains("• warn 3"));
+        assert!(!w_body.contains("• warn 4"));
+        assert!(w_body.contains("…他 1 件"));
+        assert!(w_body.contains("/Users/tester/Library/Logs/TenT/config.log"));
     }
 }
