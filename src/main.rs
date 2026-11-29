@@ -701,6 +701,8 @@ fn main() {
         _ => {}
     }
 
+    // GUI 起動時に設定ファイルを読み込み、無効な shell 指定があれば config.log へ記録する
+    let _ = config::AppConfig::current().resolve_valid_shell();
     let proxy = AppProxy::new();
     let app = TentApp::new(proxy.clone());
     platform::run_app(proxy, app);

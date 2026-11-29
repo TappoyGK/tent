@@ -81,7 +81,7 @@ theme = "nord"            # プリセット: "default" / "tokyo-night" / "nord" 
 
 [terminal]
 shell = "/bin/zsh"        # 新規ペイン起動時のシェル（絶対パス推奨。`~` 展開・`PATH` および `/opt/homebrew/bin` 等からの検索に対応。引数付き文字列は不可。未設定時は $SHELL → /bin/zsh）
-scrollback_bytes = 1000000 # スクロールバック上限（バイト数、既定: 1,000,000 ≒ 約 1MB）
+scrollback_bytes = 1000000 # スクロールバック上限（バイト数、範囲: 1,000 〜 10,000,000、既定: 1,000,000 ≒ 約 1MB）
 ```
 
 > [!NOTE]

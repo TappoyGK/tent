@@ -381,7 +381,8 @@ impl Renderer {
         // 日本語漢字が中国語簡体字フォント（PingFang SC 等）へフォールバックしないよう ja-JP ロケールを明示
         let mut font_db = glyphon::fontdb::Database::new();
         font_db.load_system_fonts();
-        let font_family = match resolve_monospace_font_family(&font_db, &font_family) {
+        let mut font_system = FontSystem::new_with_locale_and_db("ja-JP".to_string(), font_db);
+        let font_family = match resolve_monospace_font_family(&mut font_system, &font_family) {
             Some(canonical) => canonical,
             None => {
                 crate::config::log_config_warning(&format!(
@@ -391,7 +392,6 @@ impl Renderer {
                 crate::config::DEFAULT_FONT_FAMILY.to_string()
             }
         };
-        let mut font_system = FontSystem::new_with_locale_and_db("ja-JP".to_string(), font_db);
         font_system.db_mut().set_monospace_family(&font_family);
         let swash_cache = SwashCache::new();
         let glyphon_cache = Cache::new(&device);
@@ -964,32 +964,55 @@ impl Renderer {
     }
 }
 
-/// `fontdb` から指定名に一致する等幅フォントの正規ファミリー名（大文字・小文字を正確に合わせた表記）を返す。
-/// 存在しない、または等幅でない場合は `None` を返す。
-fn resolve_monospace_font_family(
-    db: &glyphon::fontdb::Database,
-    requested: &str,
-) -> Option<String> {
+/// 指定ファミリー名がインストール済みかつ実描画で等幅（`i` と `M` の幅が一致）なら正規ファミリー名を返す。
+/// 存在しない、または比例フォントの場合は `None` を返す。
+fn resolve_monospace_font_family(font_system: &mut FontSystem, requested: &str) -> Option<String> {
     let requested = requested.trim();
     if requested.is_empty() {
         return None;
     }
-    // 完全一致を最優先し、大文字小文字のみ異なる場合は正規ファミリー名へ正規化して返す
+    let mut exact: Option<String> = None;
     let mut ci_match: Option<String> = None;
-    for face in db.faces() {
-        if !face.monospaced {
-            continue;
-        }
+    for face in font_system.db().faces() {
         for (name, _) in &face.families {
             if name == requested {
-                return Some(name.clone());
+                exact = Some(name.clone());
+                break;
             }
             if ci_match.is_none() && name.eq_ignore_ascii_case(requested) {
                 ci_match = Some(name.clone());
             }
         }
+        if exact.is_some() {
+            break;
+        }
     }
-    ci_match
+    let canonical = exact.or(ci_match)?;
+
+    let measure_str = |fs: &mut FontSystem, text: &str| -> f32 {
+        let mut buf = Buffer::new(fs, Metrics::new(16.0, 20.0));
+        buf.set_wrap(Wrap::None);
+        buf.set_size(Some(2000.0), Some(40.0));
+        buf.set_text(
+            text,
+            &glyphon::Attrs::new().family(glyphon::Family::Name(&canonical)),
+            glyphon::Shaping::Basic,
+            None,
+        );
+        buf.shape_until_scroll(fs, false);
+        buf.layout_runs()
+            .next()
+            .map(|r| r.line_w)
+            .unwrap_or_default()
+    };
+
+    let w_i = measure_str(font_system, "iiiiiiiiii");
+    let w_m = measure_str(font_system, "MMMMMMMMMM");
+    if w_i > 0.0 && (w_i - w_m).abs() <= 0.5 {
+        Some(canonical)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1000,17 +1023,29 @@ mod tests {
     fn test_resolve_monospace_font_family_canonicalizes_and_rejects_non_mono() {
         let mut db = glyphon::fontdb::Database::new();
         db.load_system_fonts();
-        // 大文字小文字が異なる指定は fontdb 側の正規表記（Menlo）へ正規化されること
+        let mut fs = FontSystem::new_with_locale_and_db("ja-JP".to_string(), db);
+        // 大文字小文字が異なる指定は正規表記へ正規化され、Monaco / Courier も等幅として通ること
         assert_eq!(
-            resolve_monospace_font_family(&db, "menlo").as_deref(),
+            resolve_monospace_font_family(&mut fs, "menlo").as_deref(),
             Some("Menlo")
         );
         assert_eq!(
-            resolve_monospace_font_family(&db, "Menlo").as_deref(),
-            Some("Menlo")
+            resolve_monospace_font_family(&mut fs, "Monaco").as_deref(),
+            Some("Monaco")
         );
-        // 存在しないフォントや非等幅フォントは拒否されること
-        assert_eq!(resolve_monospace_font_family(&db, "NoSuchFontXYZ"), None);
-        assert_eq!(resolve_monospace_font_family(&db, "Hiragino Sans"), None);
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "Courier").as_deref(),
+            Some("Courier")
+        );
+        // 存在しないフォントや比例フォント（Hiragino Sans / Osaka）は拒否されること
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "NoSuchFontXYZ"),
+            None
+        );
+        assert_eq!(
+            resolve_monospace_font_family(&mut fs, "Hiragino Sans"),
+            None
+        );
+        assert_eq!(resolve_monospace_font_family(&mut fs, "Osaka"), None);
     }
 }
