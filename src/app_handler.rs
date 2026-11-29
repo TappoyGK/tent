@@ -183,11 +183,19 @@ impl ApplicationHandler for TentApp {
                 if !live_changed
                     && (url.starts_with("http://") || url.starts_with("https://"))
                     && let Some(ws) = self.workspace.as_mut()
-                    && ws.update_browser_url(pane_id, url)
+                    && ws.update_browser_url(pane_id, url.clone())
                 {
                     changed = true;
                 }
                 if changed {
+                    if let Some((rec_url, rec_title)) = self
+                        .workspace
+                        .as_ref()
+                        .and_then(|ws| ws.browser_url_and_title(pane_id))
+                        && self.browser_history.record_visit(&rec_url, &rec_title)
+                    {
+                        self.browser_history.save();
+                    }
                     self.last_snapshot_poll =
                         Instant::now() - SNAPSHOT_POLL_INTERVAL + Duration::from_millis(500);
                     self.save_state();
@@ -204,6 +212,14 @@ impl ApplicationHandler for TentApp {
                     self.save_state();
                 }
                 if url_changed || title_changed {
+                    if let Some((rec_url, rec_title)) = self
+                        .workspace
+                        .as_ref()
+                        .and_then(|ws| ws.browser_url_and_title(pane_id))
+                        && self.browser_history.update_title(&rec_url, &rec_title)
+                    {
+                        self.browser_history.save();
+                    }
                     self.last_snapshot_poll =
                         Instant::now() - SNAPSHOT_POLL_INTERVAL + Duration::from_millis(300);
                     self.request_redraw_now();
@@ -284,6 +300,9 @@ impl ApplicationHandler for TentApp {
                         self.request_redraw_now();
                     }
                 }
+            }
+            AppEvent::UrlBarChanged(text) => {
+                self.update_url_bar_suggestions(&text);
             }
             AppEvent::UrlBarSubmit(text) => {
                 self.submit_url_bar_edit(&text);

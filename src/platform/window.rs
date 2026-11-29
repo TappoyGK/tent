@@ -870,6 +870,10 @@ impl NativeWindow {
         self.url_field.hide();
     }
 
+    pub fn set_url_bar_suggestions(&self, items: &[(String, String)]) {
+        self.url_field.set_suggestions(&self.root_view, items);
+    }
+
     pub fn set_ime_cursor_area(&self, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
         self.metal_view.set_ime_cursor_area(pos, size);
     }

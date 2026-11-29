@@ -94,6 +94,7 @@ pub enum AppEvent {
         paths: Vec<PathBuf>,
         pos: Option<(f32, f32)>,
     },
+    UrlBarChanged(String),
     UrlBarSubmit(String),
     UrlBarCancel,
 }

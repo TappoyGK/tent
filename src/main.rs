@@ -66,6 +66,7 @@ pub(crate) struct TentApp {
     pub(crate) window: Option<Rc<NativeWindow>>,
     pub(crate) workspace: Option<Workspace>,
     pub(crate) browsers: BrowserManager,
+    pub(crate) browser_history: crate::browser::BrowserHistory,
     pub(crate) layout: Option<AppLayout>,
     pub(crate) sidebar_state: SidebarState,
     pub(crate) key_encoder: Encoder,
@@ -114,6 +115,7 @@ impl TentApp {
         let sidebar_state = saved.sidebar_state;
         let now = Instant::now();
         let browsers = BrowserManager::new(proxy.clone());
+        let browser_history = crate::browser::BrowserHistory::load();
         Self {
             proxy,
             initial_state: Some(saved),
@@ -124,6 +126,7 @@ impl TentApp {
             renderer: None,
             workspace: None,
             browsers,
+            browser_history,
             layout: None,
             sidebar_state,
             key_encoder,

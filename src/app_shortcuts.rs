@@ -36,7 +36,24 @@ impl TentApp {
         if let Some(window) = &self.window {
             window.show_url_bar(url_rect, &url);
         }
+        self.update_url_bar_suggestions("");
         self.request_redraw_now();
+    }
+
+    pub(crate) fn update_url_bar_suggestions(&self, query: &str) {
+        if self.url_bar_edit.is_none() {
+            return;
+        }
+        let Some(window) = &self.window else {
+            return;
+        };
+        let items: Vec<(String, String)> = self
+            .browser_history
+            .search(query, 8)
+            .into_iter()
+            .map(|e| (e.url, e.title))
+            .collect();
+        window.set_url_bar_suggestions(&items);
     }
 
     pub(crate) fn close_url_bar_edit(&mut self) {
@@ -65,6 +82,9 @@ impl TentApp {
         let url = normalize_url_input(raw_text);
         if let Some(ws) = self.workspace.as_mut() {
             ws.update_browser_url(edit.pane_id, url.clone());
+        }
+        if self.browser_history.record_visit(&url, "") {
+            self.browser_history.save();
         }
         self.browsers.navigate(edit.pane_id, &url);
         self.browsers.focus_webview(edit.pane_id);
@@ -613,13 +633,25 @@ impl TentApp {
                 self.start_search();
             }
             AppShortcut::FontSizeIncrease => {
-                self.apply_focused_pane_font_size(Some(crate::config::FONT_SIZE_STEP_PT));
+                if let Some(b) = self.workspace.as_ref().and_then(Workspace::focused_browser) {
+                    self.browsers.zoom_pane(b.id, 1);
+                } else {
+                    self.apply_focused_pane_font_size(Some(crate::config::FONT_SIZE_STEP_PT));
+                }
             }
             AppShortcut::FontSizeDecrease => {
-                self.apply_focused_pane_font_size(Some(-crate::config::FONT_SIZE_STEP_PT));
+                if let Some(b) = self.workspace.as_ref().and_then(Workspace::focused_browser) {
+                    self.browsers.zoom_pane(b.id, -1);
+                } else {
+                    self.apply_focused_pane_font_size(Some(-crate::config::FONT_SIZE_STEP_PT));
+                }
             }
             AppShortcut::FontSizeReset => {
-                self.apply_focused_pane_font_size(None);
+                if let Some(b) = self.workspace.as_ref().and_then(Workspace::focused_browser) {
+                    self.browsers.zoom_pane(b.id, 0);
+                } else {
+                    self.apply_focused_pane_font_size(None);
+                }
             }
         }
     }
