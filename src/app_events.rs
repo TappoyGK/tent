@@ -100,8 +100,10 @@ impl TentApp {
                     && self.search.is_none()
                 {
                     let needs_focus = self.workspace.as_ref().is_some_and(|ws| {
-                        ws.pane_at(px, py)
-                            .is_some_and(|(pid, _)| ws.active_slot_ref().focused_pane != Some(pid))
+                        ws.pane_at(px, py).is_some_and(|(pid, _)| {
+                            !ws.active_slot_ref().is_pane_collapsed(pid)
+                                && ws.active_slot_ref().active_focused_pane() != Some(pid)
+                        })
                     });
                     if needs_focus {
                         if let Some(ws) = self.workspace.as_mut() {
@@ -366,6 +368,34 @@ impl TentApp {
                                 }
                                 return;
                             }
+                        }
+                        let clicked_collapsed = self.workspace.as_ref().is_some_and(|ws| {
+                            ws.pane_at(px, py)
+                                .is_some_and(|(pid, _)| ws.active_slot_ref().is_pane_collapsed(pid))
+                        });
+                        if clicked_collapsed {
+                            let focused = self.workspace.as_mut().and_then(|ws| {
+                                let (pid, _) = ws.focus_pane_at(px, py)?;
+                                Some((pid, ws.focused_browser().map(|b| b.id)))
+                            });
+                            if let Some((pid, focused_browser_id)) = focused {
+                                if self
+                                    .search
+                                    .as_ref()
+                                    .is_some_and(|s| s.target.pane_id() != pid)
+                                {
+                                    self.close_search();
+                                }
+                                self.selection = None;
+                                self.sync_browsers();
+                                if let Some(bid) = focused_browser_id {
+                                    self.browsers.focus_webview(bid);
+                                } else {
+                                    self.focus_terminal_view();
+                                }
+                                self.request_redraw_now();
+                            }
+                            return;
                         }
                         if let Some(ws) = self.workspace.as_mut()
                             && let Some((pid, prect)) = ws.focus_pane_at(px, py)

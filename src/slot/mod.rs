@@ -181,6 +181,9 @@ impl Workspace {
         if let Some(root) = active_root {
             let rects = slot.compute_pane_rects(self.main_area, self.pane_gap);
             for (pid, rect) in rects {
+                if slot.is_pane_collapsed(pid) {
+                    continue;
+                }
                 if let Some(b) = root.pane(pid).and_then(Pane::as_browser) {
                     out.push((pid, rect, b.url.clone()));
                 }
@@ -362,6 +365,7 @@ impl Workspace {
                     .browser_focused_pane
                     .unwrap_or_else(|| broot.first_pane_id());
                 let (next_root, _) = remove_node(broot, target_id);
+                self.slots[idx].minimized_panes.remove(&target_id);
                 self.slots[idx].browser_root = next_root;
                 if let Some(r) = &self.slots[idx].browser_root {
                     self.slots[idx].browser_focused_pane = Some(r.first_pane_id());
@@ -397,10 +401,15 @@ impl Workspace {
             let (next_root, removed) = remove_node(root, pane_id);
             slot.root = next_root;
             if let Some(info) = removed {
+                slot.minimized_panes.remove(&pane_id);
                 if let Some(cwd) = info.cwd {
                     slot.last_cwd = cwd;
                 }
                 if let Some(r) = &slot.root {
+                    // 残り1ペインになったら最小化フラグをクリアする
+                    if r.pane_count() <= 1 {
+                        slot.minimized_panes.clear();
+                    }
                     if slot.focused_pane == Some(pane_id) {
                         slot.focused_pane = Some(r.first_pane_id());
                     }
@@ -408,6 +417,7 @@ impl Workspace {
                 } else {
                     slot.focused_pane = None;
                     slot.saved_tree = None;
+                    slot.minimized_panes.clear();
                 }
                 break;
             }
@@ -422,11 +432,18 @@ impl Workspace {
         hit_half_thickness: f32,
     ) -> Option<SplitDivider> {
         let slot = &self.slots[self.active_slot];
-        let tree = match slot.view_mode {
-            SlotViewMode::Panes => slot.root.as_ref(),
-            SlotViewMode::Browser => slot.browser_root.as_ref(),
-        }?;
-        tree.hit_test_divider(self.main_area, self.pane_gap, hit_half_thickness, px, py)
+        let tree = slot.active_tree_ref()?;
+        let bar_size = Slot::collapsed_bar_size(self.pane_gap);
+        tree.hit_test_divider_with_collapsed(
+            self.main_area,
+            self.pane_gap,
+            bar_size,
+            slot.active_focused_pane(),
+            &slot.minimized_panes,
+            hit_half_thickness,
+            px,
+            py,
+        )
     }
 
     /// アクティブスロットの指定分割ノードの比率を更新し、ペインを再レイアウトする
@@ -481,9 +498,75 @@ impl Workspace {
         changed
     }
 
-    pub fn focus_pane_dir(&mut self, dir: FocusDir) {
+    /// アクティブスロットのフォーカス中ペインの最小化（オートハイド）をトグルする（Cmd+O）
+    pub fn toggle_minimize_active_pane(&mut self) -> bool {
+        let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
         let slot = &mut self.slots[self.active_slot];
-        let mut rects = slot.compute_pane_rects(self.main_area, self.pane_gap);
+        let Some(tree) = slot.active_tree_ref() else {
+            return false;
+        };
+        if tree.pane_count() <= 1 {
+            return false;
+        }
+        let Some(cur_id) = slot.active_focused_pane() else {
+            return false;
+        };
+        if slot.minimized_panes.contains(&cur_id) {
+            // 最小化 ON（一時展開中）→ OFF（常時展開へ復帰）
+            slot.minimized_panes.remove(&cur_id);
+        } else {
+            // 最小化 OFF → ON にし、別ペインへフォーカスを移して即座に折りたたむ
+            let mut rects = slot.compute_pane_rects(area, gap);
+            slot.minimized_panes.insert(cur_id);
+            let next_non_min = rects
+                .iter()
+                .map(|(id, _)| *id)
+                .find(|&id| id != cur_id && !slot.minimized_panes.contains(&id));
+            let next_id = next_non_min
+                .unwrap_or_else(|| select_next_pane(&mut rects, cur_id, FocusDir::Next));
+            match slot.view_mode {
+                SlotViewMode::Browser => slot.browser_focused_pane = Some(next_id),
+                SlotViewMode::Panes => slot.focused_pane = Some(next_id),
+            }
+        }
+        if slot.view_mode == SlotViewMode::Panes {
+            slot.resize_to_area(area, gap, cw, ch);
+        }
+        true
+    }
+
+    /// アクティブスロットの全ペイン最小化を一括トグルする（Cmd+Shift+O）
+    pub fn toggle_minimize_all_active_panes(&mut self) -> bool {
+        let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
+        let slot = &mut self.slots[self.active_slot];
+        let Some(tree) = slot.active_tree_ref() else {
+            return false;
+        };
+        let mut all_ids = Vec::new();
+        tree.collect_pane_ids(&mut all_ids);
+        if all_ids.len() <= 1 {
+            return false;
+        }
+        let all_minimized = all_ids.iter().all(|id| slot.minimized_panes.contains(id));
+        if all_minimized {
+            for id in all_ids {
+                slot.minimized_panes.remove(&id);
+            }
+        } else {
+            for id in all_ids {
+                slot.minimized_panes.insert(id);
+            }
+        }
+        if slot.view_mode == SlotViewMode::Panes {
+            slot.resize_to_area(area, gap, cw, ch);
+        }
+        true
+    }
+
+    pub fn focus_pane_dir(&mut self, dir: FocusDir) {
+        let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
+        let slot = &mut self.slots[self.active_slot];
+        let mut rects = slot.compute_pane_rects(area, gap);
         if rects.len() <= 1 {
             return;
         }
@@ -492,9 +575,14 @@ impl Workspace {
         };
 
         let next_id = select_next_pane(&mut rects, cur_id, dir);
-        match slot.view_mode {
-            SlotViewMode::Browser => slot.browser_focused_pane = Some(next_id),
-            SlotViewMode::Panes => slot.focused_pane = Some(next_id),
+        if next_id != cur_id {
+            match slot.view_mode {
+                SlotViewMode::Browser => slot.browser_focused_pane = Some(next_id),
+                SlotViewMode::Panes => slot.focused_pane = Some(next_id),
+            }
+            if !slot.minimized_panes.is_empty() && slot.view_mode == SlotViewMode::Panes {
+                slot.resize_to_area(area, gap, cw, ch);
+            }
         }
     }
 
@@ -517,13 +605,28 @@ impl Workspace {
     }
 
     pub fn focus_pane_at(&mut self, px: f32, py: f32) -> Option<(PaneId, Rect)> {
+        let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
         let slot = &mut self.slots[self.active_slot];
-        let rects = slot.compute_pane_rects(self.main_area, self.pane_gap);
+        let rects = slot.compute_pane_rects(area, gap);
         for (id, rect) in rects {
             if rect.contains(px, py) {
+                let prev = slot.active_focused_pane();
                 match slot.view_mode {
                     SlotViewMode::Browser => slot.browser_focused_pane = Some(id),
                     SlotViewMode::Panes => slot.focused_pane = Some(id),
+                }
+                if prev != Some(id) && !slot.minimized_panes.is_empty() {
+                    if slot.view_mode == SlotViewMode::Panes {
+                        slot.resize_to_area(area, gap, cw, ch);
+                    }
+                    // 折りたたみ解除／再折りたたみ後の新しい矩形を返す
+                    if let Some((_, new_rect)) = slot
+                        .compute_pane_rects(area, gap)
+                        .into_iter()
+                        .find(|(pid, _)| *pid == id)
+                    {
+                        return Some((id, new_rect));
+                    }
                 }
                 return Some((id, rect));
             }
@@ -546,10 +649,7 @@ impl Workspace {
         let (area, gap, default_cw, default_ch) =
             (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
         let slot = &mut self.slots[self.active_slot];
-        let mut rects = Vec::new();
-        if let Some(root) = &slot.root {
-            root.compute_rects(area, gap, &mut rects);
-        }
+        let rects = slot.compute_pane_rects(area, gap);
         let Some((_, rect)) = rects.into_iter().find(|(pid, _)| *pid == pane_id) else {
             return false;
         };

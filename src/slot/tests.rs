@@ -36,6 +36,7 @@ fn test_session_restore_never_duplicates_browser_pane_ids() {
     saved_slots[0].browser_tree = Some(SavedPaneTree::Browser {
         pane_id: 3,
         url: "https://example.com/a".to_string(),
+        minimized: false,
     });
     // スロット1: 通常ペイン木に 生存端末(ID=1) + ブラウザ(ID=2)
     saved_slots[1].tree = Some(SavedPaneTree::Split {
@@ -44,10 +45,12 @@ fn test_session_restore_never_duplicates_browser_pane_ids() {
         first: Box::new(SavedPaneTree::Leaf {
             pane_id: 1,
             cwd: PathBuf::from("/tmp"),
+            minimized: false,
         }),
         second: Box::new(SavedPaneTree::Browser {
             pane_id: 2,
             url: "https://example.com/b".to_string(),
+            minimized: false,
         }),
     });
 
@@ -222,4 +225,95 @@ fn test_pane_divider_hit_test_drag_resize_keyboard_resize_and_persistence() {
         nested_rects.iter().all(|(_, r)| r.w >= 160.0 - 0.5),
         "all leaves must respect min width 160px: {nested_rects:?}"
     );
+}
+
+#[test]
+fn test_pane_minimize_layout_focus_and_persistence() {
+    use std::collections::HashSet;
+
+    use crate::browser::BrowserPaneMeta;
+    use crate::slot::{Pane, PaneNode, SplitAxis};
+
+    let b = |id: u64| {
+        PaneNode::Leaf(Pane::Browser(Box::new(BrowserPaneMeta::new(
+            id,
+            "https://example.com",
+        ))))
+    };
+    // 左(1) | [右上(2) / 右下(3)]
+    let tree = PaneNode::Split {
+        axis: SplitAxis::Vertical,
+        ratio: 0.4,
+        first: Box::new(b(1)),
+        second: Box::new(PaneNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(b(2)),
+            second: Box::new(b(3)),
+        }),
+    };
+    let area = Rect::new(0.0, 0.0, 1006.0, 606.0);
+    let gap = 6.0;
+    let bar = 26.0;
+
+    // 1. ペイン 1 を最小化 ON（フォーカスは 2）→ 左が 26px の縦バーになり、右が残りを占有
+    let mut minimized: HashSet<u64> = [1].into_iter().collect();
+    let mut rects = Vec::new();
+    tree.compute_rects_with_collapsed(area, gap, bar, Some(2), &minimized, &mut rects);
+    let rect_of = |rs: &[(u64, Rect)], id: u64| rs.iter().find(|(i, _)| *i == id).unwrap().1;
+    assert!((rect_of(&rects, 1).w - bar).abs() < 0.5);
+    assert!((rect_of(&rects, 2).w - (1000.0 - bar)).abs() < 0.5);
+    // 折りたたみ側の境界線はドラッグ対象にならないこと
+    assert!(
+        tree.hit_test_divider_with_collapsed(
+            area,
+            gap,
+            bar,
+            Some(2),
+            &minimized,
+            6.0,
+            bar + 3.0,
+            300.0
+        )
+        .is_none()
+    );
+
+    // 2. ペイン 1 にフォーカスが当たると元の ratio (0.4) で復元すること
+    rects.clear();
+    tree.compute_rects_with_collapsed(area, gap, bar, Some(1), &minimized, &mut rects);
+    assert!((rect_of(&rects, 1).w - 400.0).abs() < 0.5);
+
+    // 3. 全ペイン最小化 ON（フォーカスは 2）→ 1 は縦バー、3 は横バー、2 が一時最大化
+    minimized.insert(2);
+    minimized.insert(3);
+    rects.clear();
+    tree.compute_rects_with_collapsed(area, gap, bar, Some(2), &minimized, &mut rects);
+    assert!((rect_of(&rects, 1).w - bar).abs() < 0.5);
+    assert!((rect_of(&rects, 3).h - bar).abs() < 0.5);
+    assert!((rect_of(&rects, 2).w - (1000.0 - bar)).abs() < 0.5);
+    assert!((rect_of(&rects, 2).h - (600.0 - bar)).abs() < 0.5);
+
+    // 4. フォーカスを 3 へ移すと 2 が横バーへ縮み、3 が展開すること
+    rects.clear();
+    tree.compute_rects_with_collapsed(area, gap, bar, Some(3), &minimized, &mut rects);
+    assert!((rect_of(&rects, 2).h - bar).abs() < 0.5);
+    assert!((rect_of(&rects, 3).h - (600.0 - bar)).abs() < 0.5);
+
+    // 5. 永続化の往復と旧フォーマット（2トークン）後方互換
+    let saved = tree.to_saved_tree_with_minimized(&[1, 3].into_iter().collect());
+    let encoded = saved.encode();
+    let decoded = SavedPaneTree::decode(&encoded).expect("decode minimized tree");
+    assert_eq!(decoded, saved);
+
+    let legacy = SavedPaneTree::decode("S(V,0.5000,L(1,/tmp),B(2,https%3A//example.com))")
+        .expect("decode legacy 2-token tree");
+    assert!(matches!(
+        legacy,
+        SavedPaneTree::Split {
+            first,
+            second,
+            ..
+        } if matches!(*first, SavedPaneTree::Leaf { minimized: false, .. })
+            && matches!(*second, SavedPaneTree::Browser { minimized: false, .. })
+    ));
 }

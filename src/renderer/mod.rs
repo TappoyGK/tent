@@ -713,9 +713,11 @@ impl Renderer {
             &mut rects,
         );
         let main_res = self.build_main_panes(
+            &workspace.slots[active_idx],
             &active_pane_rects,
             focused_pane_id,
             scale_factor,
+            now,
             overlays,
             &mut rects,
         );

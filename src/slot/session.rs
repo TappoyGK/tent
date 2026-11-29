@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::browser::BrowserPaneMeta;
 use crate::daemon::{DaemonClient, ReplayedPane};
@@ -46,13 +46,20 @@ impl Workspace {
         let mut slots = Vec::with_capacity(NUM_SLOTS);
 
         for saved in saved_slots {
-            let reattached_root = saved
-                .tree
-                .as_ref()
-                .and_then(|t| reattach_tree(t, &mut live_map, is_reconnect, &daemon, &mut max_id));
+            let mut minimized_panes = HashSet::new();
+            let reattached_root = saved.tree.as_ref().and_then(|t| {
+                reattach_tree(
+                    t,
+                    &mut live_map,
+                    is_reconnect,
+                    &daemon,
+                    &mut max_id,
+                    &mut minimized_panes,
+                )
+            });
 
             let browser_root = if let Some(btree) = &saved.browser_tree {
-                restore_browser_tree(btree, &mut max_id)
+                restore_browser_tree(btree, &mut max_id, &mut minimized_panes)
             } else {
                 saved.browser_url.map(|url| {
                     let id = max_id;
@@ -84,6 +91,7 @@ impl Workspace {
                     view_mode,
                     browser_root,
                     browser_focused_pane,
+                    minimized_panes,
                 });
             } else {
                 slots.push(Slot {
@@ -94,6 +102,7 @@ impl Workspace {
                     view_mode,
                     browser_root,
                     browser_focused_pane,
+                    minimized_panes,
                 });
             }
         }
@@ -146,8 +155,16 @@ impl Workspace {
         let saved_tree = self.slots[index].saved_tree.take();
         let fallback_cwd = self.slots[index].last_cwd.clone();
 
+        let mut spawned_minimized = HashSet::new();
         let spawned_root = if let Some(tree) = saved_tree {
-            spawn_from_saved_tree(&tree, &mut self.next_pane_id, cols, rows, &self.daemon)
+            spawn_from_saved_tree(
+                &tree,
+                &mut self.next_pane_id,
+                cols,
+                rows,
+                &self.daemon,
+                &mut spawned_minimized,
+            )
         } else {
             let id = self.next_pane_id;
             self.next_pane_id += 1;
@@ -160,6 +177,7 @@ impl Workspace {
             let first_id = root.first_pane_id();
             self.slots[index].root = Some(root);
             self.slots[index].focused_pane = Some(first_id);
+            self.slots[index].minimized_panes.extend(spawned_minimized);
             let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
             self.slots[index].resize_to_area(area, gap, cw, ch);
         }
@@ -181,11 +199,18 @@ fn max_saved_tree_id(tree: &SavedPaneTree) -> PaneId {
 }
 
 /// 保存されていたブラウザ分割木からブラウザペイン群を復元する
-fn restore_browser_tree(saved: &SavedPaneTree, next_id: &mut PaneId) -> Option<PaneNode> {
+fn restore_browser_tree(
+    saved: &SavedPaneTree,
+    next_id: &mut PaneId,
+    minimized_out: &mut HashSet<PaneId>,
+) -> Option<PaneNode> {
     match saved {
-        SavedPaneTree::Browser { url, .. } => {
+        SavedPaneTree::Browser { url, minimized, .. } => {
             let id = *next_id;
             *next_id += 1;
+            if *minimized {
+                minimized_out.insert(id);
+            }
             Some(PaneNode::Leaf(Pane::Browser(Box::new(
                 BrowserPaneMeta::new(id, url.clone()),
             ))))
@@ -196,8 +221,8 @@ fn restore_browser_tree(saved: &SavedPaneTree, next_id: &mut PaneId) -> Option<P
             first,
             second,
         } => {
-            let f = restore_browser_tree(first, next_id);
-            let s = restore_browser_tree(second, next_id);
+            let f = restore_browser_tree(first, next_id, minimized_out);
+            let s = restore_browser_tree(second, next_id, minimized_out);
             match (f, s) {
                 (Some(a), Some(b)) => Some(PaneNode::Split {
                     axis: *axis,
@@ -221,21 +246,34 @@ fn reattach_tree(
     is_reconnect: bool,
     daemon: &DaemonClient,
     max_id: &mut PaneId,
+    minimized_out: &mut HashSet<PaneId>,
 ) -> Option<PaneNode> {
     match saved {
-        SavedPaneTree::Leaf { pane_id, .. } => {
+        SavedPaneTree::Leaf {
+            pane_id, minimized, ..
+        } => {
             let rp = live_map.remove(pane_id)?;
             *max_id = (*max_id).max(rp.pane_id + 1);
+            if *minimized {
+                minimized_out.insert(rp.pane_id);
+            }
             let pane = TerminalPane::attach_from_replay(rp, daemon.clone()).ok()?;
             Some(PaneNode::Leaf(Pane::Terminal(Box::new(pane))))
         }
-        SavedPaneTree::Browser { pane_id, url } => {
+        SavedPaneTree::Browser {
+            pane_id,
+            url,
+            minimized,
+        } => {
             // 再接続セッション中は保存されていたブラウザペインもそのまま復元する
             // （完全コールドスタート時は saved_tree として休眠保持し、スロットを開いたときに復元）
             if !is_reconnect {
                 return None;
             }
             *max_id = (*max_id).max(*pane_id + 1);
+            if *minimized {
+                minimized_out.insert(*pane_id);
+            }
             Some(PaneNode::Leaf(Pane::Browser(Box::new(
                 BrowserPaneMeta::new(*pane_id, url.clone()),
             ))))
@@ -246,8 +284,15 @@ fn reattach_tree(
             first,
             second,
         } => {
-            let f = reattach_tree(first, live_map, is_reconnect, daemon, max_id);
-            let s = reattach_tree(second, live_map, is_reconnect, daemon, max_id);
+            let f = reattach_tree(first, live_map, is_reconnect, daemon, max_id, minimized_out);
+            let s = reattach_tree(
+                second,
+                live_map,
+                is_reconnect,
+                daemon,
+                max_id,
+                minimized_out,
+            );
             match (f, s) {
                 (Some(a), Some(b)) => Some(PaneNode::Split {
                     axis: *axis,
@@ -270,18 +315,25 @@ fn spawn_from_saved_tree(
     cols: u16,
     rows: u16,
     daemon: &DaemonClient,
+    minimized_out: &mut HashSet<PaneId>,
 ) -> Option<PaneNode> {
     match saved {
-        SavedPaneTree::Leaf { cwd, .. } => {
+        SavedPaneTree::Leaf { cwd, minimized, .. } => {
             let id = *next_id;
             *next_id += 1;
+            if *minimized {
+                minimized_out.insert(id);
+            }
             let pane =
                 TerminalPane::spawn_via_daemon(id, cols, rows, cwd.clone(), daemon.clone()).ok()?;
             Some(PaneNode::Leaf(Pane::Terminal(Box::new(pane))))
         }
-        SavedPaneTree::Browser { url, .. } => {
+        SavedPaneTree::Browser { url, minimized, .. } => {
             let id = *next_id;
             *next_id += 1;
+            if *minimized {
+                minimized_out.insert(id);
+            }
             Some(PaneNode::Leaf(Pane::Browser(Box::new(
                 BrowserPaneMeta::new(id, url.clone()),
             ))))
@@ -292,8 +344,8 @@ fn spawn_from_saved_tree(
             first,
             second,
         } => {
-            let f = spawn_from_saved_tree(first, next_id, cols, rows, daemon);
-            let s = spawn_from_saved_tree(second, next_id, cols, rows, daemon);
+            let f = spawn_from_saved_tree(first, next_id, cols, rows, daemon, minimized_out);
+            let s = spawn_from_saved_tree(second, next_id, cols, rows, daemon, minimized_out);
             match (f, s) {
                 (Some(a), Some(b)) => Some(PaneNode::Split {
                     axis: *axis,

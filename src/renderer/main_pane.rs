@@ -1,10 +1,11 @@
 use std::collections::HashSet;
+use std::time::Instant;
 
 use ghostty_vt::render::CursorVisualStyle;
 use glyphon::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style, TextArea, Weight, Wrap};
 
 use crate::layout::{AppLayout, Rect};
-use crate::slot::Workspace;
+use crate::slot::{Pane, Slot, Workspace};
 use crate::terminal_pane::PaneId;
 
 use super::primitives::{RectInstance, is_wide_char, safe_bounds};
@@ -16,6 +17,8 @@ pub(super) struct MainPaneBuildResult {
     pub ime_pane_rect: Option<Rect>,
     pub ime_cell_w: f32,
     pub ime_wide_pad_x: f32,
+    pub collapsed_ids: HashSet<PaneId>,
+    pub collapsed_labels: Vec<(f32, f32, Rect, Buffer)>,
 }
 
 fn clip_rect_instances(rects: &mut Vec<RectInstance>, start: usize, bounds: Rect) {
@@ -51,9 +54,21 @@ impl Renderer {
         let active_ids: HashSet<PaneId> = active_pane_rects.iter().map(|(id, _)| *id).collect();
         self.pane_cache.retain(|id, _| active_ids.contains(id));
 
+        let collapsed_ids: HashSet<PaneId> = active_pane_rects
+            .iter()
+            .filter_map(|&(pid, _)| {
+                workspace.slots[active_idx]
+                    .is_pane_collapsed(pid)
+                    .then_some(pid)
+            })
+            .collect();
+
         if let Some(root) = workspace.slots[active_idx].root.as_mut() {
             let now = std::time::Instant::now();
             for &(pid, rect) in active_pane_rects {
+                if collapsed_ids.contains(&pid) {
+                    continue;
+                }
                 let width_px = rect.w.round() as u32;
                 let (pane_fs_px, pane_cw, pane_ch) = self.pane_font_metrics(pid, scale_factor);
                 let metrics = Metrics::new(pane_fs_px, pane_ch);
@@ -153,9 +168,11 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_main_panes(
         &mut self,
+        active_slot: &Slot,
         active_pane_rects: &[(PaneId, Rect)],
         focused_pane_id: Option<PaneId>,
         scale_factor: f32,
+        now: Instant,
         overlays: &RenderOverlays<'_>,
         rects: &mut Vec<RectInstance>,
     ) -> MainPaneBuildResult {
@@ -164,15 +181,108 @@ impl Renderer {
         let mut ime_pane_rect: Option<Rect> = None;
         let mut ime_cell_w: f32 = self.cell_w;
         let mut ime_wide_pad_x: f32 = 0.0;
+        let mut collapsed_ids: HashSet<PaneId> = HashSet::new();
+        let mut collapsed_labels: Vec<(f32, f32, Rect, Buffer)> = Vec::new();
         let multi_pane = active_pane_rects.len() > 1;
 
         for &(pid, prect) in active_pane_rects {
             let is_focused = focused_pane_id == Some(pid);
+            let is_minimized = active_slot.is_pane_minimized(pid);
+            if active_slot.is_pane_collapsed(pid) {
+                collapsed_ids.insert(pid);
+                self.push_rect(rects, prect, [0.11, 0.13, 0.18, 1.0]);
+                self.push_border(rects, prect, 1.0 * scale_factor, [0.24, 0.28, 0.36, 0.90]);
+
+                let (led_color, label) =
+                    match active_slot.active_tree_ref().and_then(|t| t.pane(pid)) {
+                        Some(Pane::Browser(b)) => ([0.30, 0.78, 0.88, 1.0], b.display_label()),
+                        Some(Pane::Terminal(t)) => {
+                            let color = if t.is_actively_outputting(now) {
+                                [0.30, 0.85, 0.45, 1.0]
+                            } else if t.is_waiting_input {
+                                [0.95, 0.78, 0.25, 1.0]
+                            } else if t.has_notification {
+                                [0.95, 0.55, 0.25, 1.0]
+                            } else {
+                                [0.42, 0.48, 0.58, 0.85]
+                            };
+                            (color, t.folder_name.clone())
+                        }
+                        None => ([0.42, 0.48, 0.58, 0.85], String::new()),
+                    };
+
+                let is_horizontal_bar = prect.w >= prect.h * 1.5;
+                let led_size = (7.0 * scale_factor)
+                    .min(prect.w.min(prect.h) * 0.45)
+                    .max(4.0);
+                if is_horizontal_bar {
+                    let pad_x = 8.0 * scale_factor;
+                    let led_x = prect.x + pad_x;
+                    let led_y = prect.y + (prect.h - led_size) * 0.5;
+                    self.push_rect(
+                        rects,
+                        Rect::new(led_x, led_y, led_size, led_size),
+                        led_color,
+                    );
+
+                    if !label.is_empty() {
+                        let fs = (10.5 * scale_factor).max(9.0);
+                        let lh = (fs * 1.35).ceil();
+                        let mut buf = Buffer::new(&mut self.font_system, Metrics::new(fs, lh));
+                        buf.set_wrap(Wrap::None);
+                        let text_x = led_x + led_size + 6.0 * scale_factor;
+                        let avail_w = (prect.right() - text_x - 4.0 * scale_factor).max(1.0);
+                        buf.set_size(Some(avail_w), Some(prect.h));
+                        let attrs = Attrs::new()
+                            .family(Family::Name("Hiragino Sans"))
+                            .color(Color::rgb(0x9a, 0xa5, 0xba));
+                        buf.set_text(&label, &attrs, Shaping::Advanced, None);
+                        buf.shape_until_scroll(&mut self.font_system, false);
+                        let text_y = prect.y + ((prect.h - lh) * 0.5).max(0.0);
+                        collapsed_labels.push((text_x, text_y, prect, buf));
+                    }
+                } else {
+                    let pad_y = 8.0 * scale_factor;
+                    let led_x = prect.x + (prect.w - led_size) * 0.5;
+                    let led_y = prect.y + pad_y;
+                    self.push_rect(
+                        rects,
+                        Rect::new(led_x, led_y, led_size, led_size),
+                        led_color,
+                    );
+
+                    if !label.is_empty() {
+                        let stacked: String = label
+                            .chars()
+                            .take(18)
+                            .map(|c| c.to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let fs = (10.0 * scale_factor).max(9.0);
+                        let lh = (fs * 1.25).ceil();
+                        let mut buf = Buffer::new(&mut self.font_system, Metrics::new(fs, lh));
+                        buf.set_wrap(Wrap::None);
+                        let text_y = led_y + led_size + 6.0 * scale_factor;
+                        let avail_h = (prect.bottom() - text_y - 4.0 * scale_factor).max(1.0);
+                        buf.set_size(Some(prect.w), Some(avail_h));
+                        let attrs = Attrs::new()
+                            .family(Family::Name("Hiragino Sans"))
+                            .color(Color::rgb(0x9a, 0xa5, 0xba));
+                        buf.set_text(&stacked, &attrs, Shaping::Advanced, None);
+                        buf.shape_until_scroll(&mut self.font_system, false);
+                        let text_x = prect.x + ((prect.w - fs) * 0.5).max(2.0);
+                        collapsed_labels.push((text_x, text_y, prect, buf));
+                    }
+                }
+                continue;
+            }
             let Some(cached) = self.pane_cache.get(&pid) else {
                 // ブラウザペイン（WKWebView が上に重なる）は背景とフォーカス枠線のみ描画
                 self.push_rect(rects, prect, [0.09, 0.11, 0.15, 1.0]);
                 if multi_pane {
-                    let (bcolor, bw) = if is_focused {
+                    let (bcolor, bw) = if is_focused && is_minimized {
+                        ([0.65, 0.58, 0.96, 0.95], 2.0 * scale_factor)
+                    } else if is_focused {
                         ([0.30, 0.78, 0.88, 0.90], 2.0 * scale_factor)
                     } else {
                         ([0.20, 0.25, 0.32, 0.80], 1.0 * scale_factor)
@@ -381,7 +491,9 @@ impl Renderer {
             clip_rect_instances(rects, pane_content_start, prect);
 
             if multi_pane {
-                let (bcolor, bw) = if is_focused {
+                let (bcolor, bw) = if is_focused && is_minimized {
+                    ([0.65, 0.58, 0.96, 0.95], 1.5 * scale_factor)
+                } else if is_focused {
                     ([0.36, 0.68, 0.96, 0.85], 1.5 * scale_factor)
                 } else {
                     ([0.20, 0.23, 0.29, 0.80], 1.0 * scale_factor)
@@ -395,6 +507,8 @@ impl Renderer {
             ime_pane_rect,
             ime_cell_w,
             ime_wide_pad_x,
+            collapsed_ids,
+            collapsed_labels,
         }
     }
 }
@@ -406,13 +520,16 @@ pub(super) fn push_main_pane_text_areas<'a>(
     layout: &AppLayout,
     active_pane_rects: &[(PaneId, Rect)],
     overlays: &RenderOverlays<'_>,
-    main_res: &MainPaneBuildResult,
+    main_res: &'a MainPaneBuildResult,
     text_areas: &mut Vec<TextArea<'a>>,
 ) {
     let cursor_area = main_res.cursor_area;
     let ime_occlude = main_res.ime_occlude;
 
     for &(pid, prect) in active_pane_rects {
+        if main_res.collapsed_ids.contains(&pid) {
+            continue;
+        }
         let Some(cached) = pane_cache.get(&pid) else {
             continue;
         };
@@ -479,6 +596,20 @@ pub(super) fn push_main_pane_text_areas<'a>(
                 });
             }
         }
+    }
+
+    // 折りたたみペインバーのラベル
+    for (left, top, bar_rect, buf) in &main_res.collapsed_labels {
+        let bounds = safe_bounds(bar_rect.x, bar_rect.y, bar_rect.right(), bar_rect.bottom());
+        text_areas.push(TextArea {
+            buffer: buf,
+            left: *left,
+            top: *top,
+            scale: 1.0,
+            bounds,
+            default_color: Color::rgb(0x9a, 0xa5, 0xba),
+            custom_glyphs: &[],
+        });
     }
 
     // IME変換中テキスト（Preedit）

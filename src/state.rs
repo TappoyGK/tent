@@ -21,10 +21,12 @@ pub enum SavedPaneTree {
     Leaf {
         pane_id: PaneId,
         cwd: PathBuf,
+        minimized: bool,
     },
     Browser {
         pane_id: PaneId,
         url: String,
+        minimized: bool,
     },
     Split {
         axis: SplitAxis,
@@ -38,11 +40,24 @@ impl SavedPaneTree {
     /// S式風の1行テキストへシリアライズ（外部クレート不要）
     pub fn encode(&self) -> String {
         match self {
-            SavedPaneTree::Leaf { pane_id, cwd } => {
-                format!("L({pane_id},{})", encode_token(&cwd.to_string_lossy()))
+            SavedPaneTree::Leaf {
+                pane_id,
+                cwd,
+                minimized,
+            } => {
+                let suffix = if *minimized { ",1" } else { "" };
+                format!(
+                    "L({pane_id},{}{suffix})",
+                    encode_token(&cwd.to_string_lossy())
+                )
             }
-            SavedPaneTree::Browser { pane_id, url } => {
-                format!("B({pane_id},{})", encode_token(url))
+            SavedPaneTree::Browser {
+                pane_id,
+                url,
+                minimized,
+            } => {
+                let suffix = if *minimized { ",1" } else { "" };
+                format!("B({pane_id},{}{suffix})", encode_token(url))
             }
             SavedPaneTree::Split {
                 axis,
@@ -82,10 +97,18 @@ impl SavedPaneTree {
             let pane_id = id_str.parse::<PaneId>().ok()?;
             *cur = &cur[comma + 1..];
             let close = cur.find(')')?;
-            let token = &cur[..close];
+            let body = &cur[..close];
             *cur = &cur[close + 1..];
+            let (token, minimized) = match body.split_once(',') {
+                Some((t, flag)) => (t, flag == "1"),
+                None => (body, false),
+            };
             let cwd = PathBuf::from(decode_token(token));
-            Some(SavedPaneTree::Leaf { pane_id, cwd })
+            Some(SavedPaneTree::Leaf {
+                pane_id,
+                cwd,
+                minimized,
+            })
         } else if let Some(rest) = cur.strip_prefix("B(") {
             *cur = rest;
             let comma = cur.find(',')?;
@@ -93,10 +116,18 @@ impl SavedPaneTree {
             let pane_id = id_str.parse::<PaneId>().ok()?;
             *cur = &cur[comma + 1..];
             let close = cur.find(')')?;
-            let token = &cur[..close];
+            let body = &cur[..close];
             *cur = &cur[close + 1..];
+            let (token, minimized) = match body.split_once(',') {
+                Some((t, flag)) => (t, flag == "1"),
+                None => (body, false),
+            };
             let url = decode_token(token);
-            Some(SavedPaneTree::Browser { pane_id, url })
+            Some(SavedPaneTree::Browser {
+                pane_id,
+                url,
+                minimized,
+            })
         } else if let Some(rest) = cur.strip_prefix("S(") {
             *cur = rest;
             let axis = if let Some(r) = cur.strip_prefix("V,") {
@@ -424,6 +455,7 @@ mod tests {
             first: Box::new(SavedPaneTree::Leaf {
                 pane_id: 41,
                 cwd: dir.clone(),
+                minimized: true,
             }),
             second: Box::new(SavedPaneTree::Split {
                 axis: SplitAxis::Horizontal,
@@ -431,10 +463,12 @@ mod tests {
                 first: Box::new(SavedPaneTree::Leaf {
                     pane_id: 42,
                     cwd: spaced_dir.clone(),
+                    minimized: false,
                 }),
                 second: Box::new(SavedPaneTree::Browser {
                     pane_id: 43,
                     url: "http://localhost:3000/app".to_string(),
+                    minimized: true,
                 }),
             }),
         });
