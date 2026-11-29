@@ -541,18 +541,7 @@ fn spawn_daemon_pane(
         return;
     };
 
-    let configured_shell = crate::config::AppConfig::current().resolved_shell();
-    // 設定されたシェルが存在しない・実行不可の場合は $SHELL → /bin/zsh へフォールバックする
-    let shell = if std::path::Path::new(&configured_shell).is_file() {
-        configured_shell
-    } else {
-        eprintln!(
-            "TenT: configured shell `{configured_shell}` not found, falling back to default shell"
-        );
-        crate::config::AppConfig::fallback_shell()
-            .filter(|p| std::path::Path::new(p).is_file())
-            .unwrap_or_else(|| "/bin/zsh".to_string())
-    };
+    let shell = crate::config::AppConfig::current().resolve_valid_shell();
     let mut cmd = CommandBuilder::new(&shell);
     if cwd.is_dir() {
         cmd.cwd(&cwd);

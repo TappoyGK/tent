@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{NewWindowResponse, Rect as WryRect, WebView, WebViewBuilder};
 
-pub use macos_monitor::{current_macos_modifiers, install_macos_shortcut_monitor};
+pub use macos_monitor::{
+    current_macos_modifiers, install_macos_shortcut_monitor, set_browser_search_active,
+};
 use scripts::IN_TAB_FULLSCREEN_JS;
 pub use url::{BrowserPaneMeta, DEFAULT_BROWSER_URL, escape_js_string, normalize_url_input};
 

@@ -432,9 +432,10 @@ impl Workspace {
     /// アクティブスロットの指定分割ノードの比率を更新し、ペインを再レイアウトする
     pub fn set_active_split_ratio(&mut self, path: &[bool], ratio: f32) -> bool {
         let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
-        let min_w = cw * 10.0;
-        let min_h = ch * 4.0;
         let slot = &mut self.slots[self.active_slot];
+        let (max_cw, max_ch) = slot.max_cell_size(cw, ch);
+        let min_w = max_cw * 10.0;
+        let min_h = max_ch * 4.0;
         let changed = match slot.view_mode {
             SlotViewMode::Panes => slot
                 .root
@@ -461,9 +462,10 @@ impl Workspace {
             FocusDir::Prev | FocusDir::Next => return false,
         };
         let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
-        let min_w = cw * 10.0;
-        let min_h = ch * 4.0;
         let slot = &mut self.slots[self.active_slot];
+        let (max_cw, max_ch) = slot.max_cell_size(cw, ch);
+        let min_w = max_cw * 10.0;
+        let min_h = max_ch * 4.0;
         let Some(target_id) = slot.active_focused_pane() else {
             return false;
         };

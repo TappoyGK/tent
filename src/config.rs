@@ -1,8 +1,5 @@
 use std::fs;
-#[cfg(test)]
-use std::path::Path;
-#[cfg(not(test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const DEFAULT_FONT_FAMILY: &str = "Menlo";
@@ -14,6 +11,35 @@ pub const FONT_SIZE_STEP_PT: f32 = 1.0;
 pub const DEFAULT_SCROLLBACK_BYTES: usize = 1_000_000;
 const MIN_SCROLLBACK_BYTES: usize = 1_000;
 const MAX_SCROLLBACK_BYTES: usize = 10_000_000;
+
+/// 設定・起動時の警告を標準エラーおよびログファイル（`~/Library/Logs/TenT/config.log`）へ記録する
+pub fn log_config_warning(msg: &str) {
+    eprintln!("{msg}");
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let log_path = config_log_path();
+        if let Some(parent) = log_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            let _ = writeln!(f, "[{ts}] {msg}");
+        }
+    }
+}
+
+#[cfg(not(test))]
+pub fn config_log_path() -> PathBuf {
+    crate::macos::panic_log_path()
+        .parent()
+        .map(|p| p.join("config.log"))
+        .unwrap_or_else(|| PathBuf::from("/tmp/tent-config.log"))
+}
 
 /// ターミナルの基本配色（RGB 0..=255）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,48 +132,49 @@ impl AppConfig {
         }
     }
 
+    /// 指定ホームディレクトリに対する設定ファイル探索候補パス（優先順）
+    pub fn candidate_paths_for_home(home: &Path) -> Vec<PathBuf> {
+        vec![
+            home.join("Library")
+                .join("Application Support")
+                .join("TenT")
+                .join("config.toml"),
+            home.join(".config").join("tent").join("config.toml"),
+        ]
+    }
+
     /// 設定ファイルの探索候補パス（優先順）
     #[cfg(not(test))]
     pub fn candidate_paths() -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = PathBuf::from(home);
-            paths.push(
-                home.join("Library")
-                    .join("Application Support")
-                    .join("TenT")
-                    .join("config.toml"),
-            );
-            paths.push(home.join(".config").join("tent").join("config.toml"));
-        }
-        paths
+        std::env::var_os("HOME")
+            .map(|h| Self::candidate_paths_for_home(Path::new(&h)))
+            .unwrap_or_default()
     }
 
-    #[cfg(not(test))]
-    pub fn load() -> Self {
-        for path in Self::candidate_paths() {
-            if let Ok(content) = fs::read_to_string(&path) {
+    /// 候補パスを優先順に読み込み、最初に読めた設定ファイルをパースする
+    pub fn load_from_candidates(paths: &[PathBuf]) -> Self {
+        for path in paths {
+            if let Ok(content) = fs::read_to_string(path) {
                 return Self::parse(&content);
             }
         }
         Self::default()
     }
 
-    #[cfg(test)]
-    pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .map(|c| Self::parse(&c))
-            .unwrap_or_default()
+    #[cfg(not(test))]
+    pub fn load() -> Self {
+        Self::load_from_candidates(&Self::candidate_paths())
     }
 
     /// TOML サブセット（`[section]`、`key = value`、`# コメント`）をパースして `AppConfig` を生成する。
-    /// 不正な行・値は警告を標準エラーへ出して既定値を維持する。
+    /// 不正な行・値は警告ログへ記録して既定値を維持する。
     pub fn parse(content: &str) -> Self {
         let mut cfg = Self::default();
         let mut section = String::new();
         let mut fg_override: Option<[u8; 3]> = None;
         let mut bg_override: Option<[u8; 3]> = None;
         let mut cursor_override: Option<[u8; 3]> = None;
+        let mut array_depth: usize = 0;
 
         // UTF-8 BOM が先頭にあっても 1 行目の [section] を正しく認識する
         let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
@@ -158,72 +185,109 @@ impl AppConfig {
             if line.is_empty() {
                 continue;
             }
+            // 複数行配列リテラル継続中は `[1, 2]` 等をセクション見出しと誤認しない
+            if array_depth > 0 {
+                array_depth = update_bracket_depth(line, array_depth);
+                continue;
+            }
             if line.starts_with('[') && line.ends_with(']') {
-                section = line[1..line.len() - 1].trim().to_string();
+                let inner = line[1..line.len() - 1].trim();
+                if is_valid_toml_section_name(inner) {
+                    section = inner.to_string();
+                } else {
+                    log_config_warning(&format!(
+                        "TenT config.toml:{line_no}: ignored invalid section `{line}`"
+                    ));
+                }
                 continue;
             }
             let Some((raw_key, raw_val)) = line.split_once('=') else {
-                eprintln!("TenT config.toml:{line_no}: ignored invalid line");
+                log_config_warning(&format!("TenT config.toml:{line_no}: ignored invalid line"));
                 continue;
             };
             let key = raw_key.trim();
             let val = raw_val.trim();
+            if val.starts_with('[') {
+                array_depth = update_bracket_depth(val, 0);
+            }
 
             match (section.as_str(), key) {
                 ("", "font_family") | ("font", "family") | ("font", "font_family") => {
                     match parse_toml_string(val) {
                         Some(s) if !s.is_empty() => cfg.font_family = s,
-                        _ => eprintln!("TenT config.toml:{line_no}: invalid font family `{val}`"),
+                        _ => log_config_warning(&format!(
+                            "TenT config.toml:{line_no}: invalid font family `{val}`"
+                        )),
                     }
                 }
                 ("", "font_size") | ("font", "size") | ("font", "font_size") => {
                     match parse_toml_f32(val) {
                         Some(n) => cfg.font_size = clamp_font_size(n),
-                        None => eprintln!("TenT config.toml:{line_no}: invalid font size `{val}`"),
+                        None => log_config_warning(&format!(
+                            "TenT config.toml:{line_no}: invalid font size `{val}`"
+                        )),
                     }
                 }
                 ("", "theme") | ("colors", "theme") | ("theme", "name") => {
                     match parse_toml_string(val).and_then(|s| ThemeColors::from_preset(&s)) {
                         Some(preset) => cfg.theme = preset,
-                        None => eprintln!("TenT config.toml:{line_no}: unknown theme `{val}`"),
+                        None => log_config_warning(&format!(
+                            "TenT config.toml:{line_no}: unknown theme `{val}`"
+                        )),
                     }
                 }
                 ("", "foreground") | ("colors", "foreground") | ("colors", "fg") => {
                     match parse_toml_string(val).and_then(|s| parse_hex_rgb(&s)) {
                         Some(rgb) => fg_override = Some(rgb),
-                        None => eprintln!("TenT config.toml:{line_no}: invalid color `{val}`"),
+                        None => log_config_warning(&format!(
+                            "TenT config.toml:{line_no}: invalid color `{val}`"
+                        )),
                     }
                 }
                 ("", "background") | ("colors", "background") | ("colors", "bg") => {
                     match parse_toml_string(val).and_then(|s| parse_hex_rgb(&s)) {
                         Some(rgb) => bg_override = Some(rgb),
-                        None => eprintln!("TenT config.toml:{line_no}: invalid color `{val}`"),
+                        None => log_config_warning(&format!(
+                            "TenT config.toml:{line_no}: invalid color `{val}`"
+                        )),
                     }
                 }
                 ("", "cursor") | ("colors", "cursor") | ("colors", "cursor_color") => {
                     match parse_toml_string(val).and_then(|s| parse_hex_rgb(&s)) {
                         Some(rgb) => cursor_override = Some(rgb),
-                        None => eprintln!("TenT config.toml:{line_no}: invalid color `{val}`"),
+                        None => log_config_warning(&format!(
+                            "TenT config.toml:{line_no}: invalid color `{val}`"
+                        )),
                     }
                 }
                 ("", "shell") | ("terminal", "shell") => match parse_toml_string(val) {
                     Some(s) if !s.is_empty() => cfg.shell = Some(s),
-                    _ => eprintln!("TenT config.toml:{line_no}: invalid shell `{val}`"),
+                    _ => log_config_warning(&format!(
+                        "TenT config.toml:{line_no}: invalid shell `{val}`"
+                    )),
                 },
-                ("", "scrollback_bytes")
-                | ("", "scrollback")
-                | ("terminal", "scrollback_bytes")
+                ("", "scrollback_bytes") | ("terminal", "scrollback_bytes") => {
+                    match parse_toml_usize(val) {
+                        Some(n) => {
+                            cfg.scrollback_bytes =
+                                n.clamp(MIN_SCROLLBACK_BYTES, MAX_SCROLLBACK_BYTES);
+                        }
+                        None => {
+                            log_config_warning(&format!(
+                                "TenT config.toml:{line_no}: invalid scrollback_bytes `{val}`"
+                            ));
+                        }
+                    }
+                }
+                ("", "scrollback")
                 | ("terminal", "scrollback")
-                | ("terminal", "max_scrollback") => match parse_toml_usize(val) {
-                    Some(n) => {
-                        cfg.scrollback_bytes = n.clamp(MIN_SCROLLBACK_BYTES, MAX_SCROLLBACK_BYTES);
-                    }
-                    None => {
-                        eprintln!("TenT config.toml:{line_no}: invalid scrollback_bytes `{val}`");
-                    }
-                },
+                | ("terminal", "max_scrollback") => {
+                    log_config_warning(&format!(
+                        "TenT config.toml:{line_no}: `{key}` is not supported; use `scrollback_bytes` (in bytes)"
+                    ));
+                }
                 _ => {
-                    eprintln!("TenT config.toml:{line_no}: unknown key `{key}`");
+                    log_config_warning(&format!("TenT config.toml:{line_no}: unknown key `{key}`"));
                 }
             }
         }
@@ -240,20 +304,81 @@ impl AppConfig {
         cfg
     }
 
-    pub fn resolved_shell(&self) -> String {
-        self.shell
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(Self::fallback_shell)
-            .unwrap_or_else(|| "/bin/zsh".to_string())
+    /// 設定されたシェルを検証・解決して実行可能なパスを返す。
+    /// `~` 展開および `PATH` 検索に対応し、引数付き文字列や実行不可ファイルは拒否して `$SHELL` → `/bin/zsh` へフォールバックする。
+    pub fn resolve_valid_shell(&self) -> String {
+        resolve_valid_shell_from(self.shell.as_deref())
     }
+}
 
-    pub fn fallback_shell() -> Option<String> {
-        std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| Some("/bin/zsh".to_string()))
+/// シェル指定（任意）を検証・解決して実行可能なパスを返す
+pub fn resolve_valid_shell_from(configured: Option<&str>) -> String {
+    if let Some(spec) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = find_executable_shell(spec) {
+            return found;
+        }
+        log_config_warning(&format!(
+            "TenT: configured shell `{spec}` not found or not executable, falling back to default shell"
+        ));
     }
+    if let Ok(env_shell) = std::env::var("SHELL")
+        && let Some(found) = find_executable_shell(env_shell.trim())
+    {
+        return found;
+    }
+    "/bin/zsh".to_string()
+}
+
+fn expand_tilde(path: &str) -> String {
+    if path == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).to_string_lossy().into_owned();
+        }
+    } else if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home)
+            .join(rest)
+            .to_string_lossy()
+            .into_owned();
+    }
+    path.to_string()
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_executable_shell(spec: &str) -> Option<String> {
+    if spec.is_empty() || spec.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let expanded = expand_tilde(spec);
+    if expanded.contains('/') {
+        let p = Path::new(&expanded);
+        return is_executable_file(p).then_some(expanded);
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(&expanded);
+        if is_executable_file(&candidate) {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
 }
 
 pub fn clamp_font_size(pt: f32) -> f32 {
@@ -262,6 +387,47 @@ pub fn clamp_font_size(pt: f32) -> f32 {
     } else {
         DEFAULT_FONT_SIZE_PT
     }
+}
+
+fn is_valid_toml_section_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            let part = part.trim();
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+}
+
+fn update_bracket_depth(line: &str, mut depth: usize) -> usize {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '[' => depth = depth.saturating_add(1),
+                ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    depth
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -313,9 +479,27 @@ fn parse_toml_string(val: &str) -> Option<String> {
                 '\\' => match chars.next()? {
                     '"' => out.push('"'),
                     '\\' => out.push('\\'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000C}'),
                     'n' => out.push('\n'),
                     'r' => out.push('\r'),
                     't' => out.push('\t'),
+                    'u' => {
+                        let mut hex = String::with_capacity(4);
+                        for _ in 0..4 {
+                            hex.push(chars.next()?);
+                        }
+                        let cp = u32::from_str_radix(&hex, 16).ok()?;
+                        out.push(char::from_u32(cp)?);
+                    }
+                    'U' => {
+                        let mut hex = String::with_capacity(8);
+                        for _ in 0..8 {
+                            hex.push(chars.next()?);
+                        }
+                        let cp = u32::from_str_radix(&hex, 16).ok()?;
+                        out.push(char::from_u32(cp)?);
+                    }
                     _ => return None,
                 },
                 other => out.push(other),
@@ -339,23 +523,56 @@ fn parse_toml_string(val: &str) -> Option<String> {
     }
 }
 
-/// TOML の整数リテラル（アンダースコア区切り対応、先頭/末尾/連続 `_` は拒否）
-fn parse_toml_usize(val: &str) -> Option<usize> {
-    let val = val.trim();
-    if val.is_empty() || val.starts_with('_') || val.ends_with('_') || val.contains("__") {
-        return None;
+fn validate_underscores(s: &str, is_digit: fn(u8) -> bool) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return false;
     }
-    if !val.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
-        return None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            if i == 0 || i + 1 == bytes.len() {
+                return false;
+            }
+            if !is_digit(bytes[i - 1]) || !is_digit(bytes[i + 1]) {
+                return false;
+            }
+        }
     }
-    let digits: String = val.chars().filter(|&c| c != '_').collect();
-    digits.parse::<usize>().ok()
+    true
 }
 
-/// TOML の数値リテラル（`f32`、アンダースコア区切り対応）
+/// TOML の整数リテラル（10 進・`+` 符号・`0x`/`0o`/`0b`・アンダースコア区切り対応）
+fn parse_toml_usize(val: &str) -> Option<usize> {
+    let val = val.trim();
+    if val.is_empty() {
+        return None;
+    }
+    let (radix, body, is_digit): (u32, &str, fn(u8) -> bool) =
+        if let Some(hex) = val.strip_prefix("0x") {
+            (16, hex, |b| b.is_ascii_hexdigit())
+        } else if let Some(oct) = val.strip_prefix("0o") {
+            (8, oct, |b| (b'0'..=b'7').contains(&b))
+        } else if let Some(bin) = val.strip_prefix("0b") {
+            (2, bin, |b| b == b'0' || b == b'1')
+        } else {
+            let dec = val.strip_prefix('+').unwrap_or(val);
+            (10, dec, |b| b.is_ascii_digit())
+        };
+
+    if !validate_underscores(body, is_digit) {
+        return None;
+    }
+    if !body.bytes().all(|b| is_digit(b) || b == b'_') {
+        return None;
+    }
+    let digits: String = body.chars().filter(|&c| c != '_').collect();
+    usize::from_str_radix(&digits, radix).ok()
+}
+
+/// TOML の数値リテラル（`f32`、アンダースコア区切り対応・数字以外の隣にある `_` を拒否）
 fn parse_toml_f32(val: &str) -> Option<f32> {
     let val = val.trim();
-    if val.is_empty() || val.starts_with('_') || val.ends_with('_') || val.contains("__") {
+    if !validate_underscores(val, |b| b.is_ascii_digit()) {
         return None;
     }
     let cleaned: String = val.chars().filter(|&c| c != '_').collect();
@@ -380,70 +597,150 @@ mod tests {
 
     #[test]
     fn test_parse_sectioned_config_toml() {
-        let src = "\u{FEFF}# TenT config
-[font]
-family = \"JetBrains Mono\" # comment
-size = 15.5
+        let toml = r##"
+            # comment
+            [font]
+            family = "JetBrains Mono"
+            size = 15.2 # rounded to 15.0
 
-[colors]
-theme = \"tokyo-night\"
-cursor = \"#ff8800\"
+            [colors]
+            theme = "nord"
+            cursor = "#ff5500"
 
-[terminal]
-shell = \"/opt/homebrew/bin/fish\"
-scrollback_bytes = 500_000
-";
-        let cfg = AppConfig::parse(src);
+            [terminal]
+            shell = "/bin/bash"
+            scrollback_bytes = 250_000
+        "##;
+        let cfg = AppConfig::parse(toml);
         assert_eq!(cfg.font_family, "JetBrains Mono");
-        assert_eq!(cfg.font_size, 15.5);
-        assert_eq!(cfg.theme.fg, [0xc0, 0xca, 0xf5]);
-        assert_eq!(cfg.theme.bg, [0x1a, 0x1b, 0x26]);
-        assert_eq!(cfg.theme.cursor, [0xff, 0x88, 0x00]);
-        assert_eq!(cfg.shell.as_deref(), Some("/opt/homebrew/bin/fish"));
-        assert_eq!(cfg.scrollback_bytes, 500_000);
+        assert!((cfg.font_size - 15.0).abs() < 0.01);
+        assert_eq!(cfg.theme.bg, [0x2e, 0x34, 0x40]);
+        assert_eq!(cfg.theme.fg, [0xd8, 0xde, 0xe9]);
+        assert_eq!(cfg.theme.cursor, [0xff, 0x55, 0x00]);
+        assert_eq!(cfg.shell.as_deref(), Some("/bin/bash"));
+        assert_eq!(cfg.scrollback_bytes, 250_000);
     }
 
     #[test]
     fn test_parse_flat_keys_and_clamping() {
-        let src = r##"
-font_family = 'SF Mono'
-font_size = 999
-foreground = "#112233"
-background = "#445566"
-scrollback_bytes = 5
-"##;
-        let cfg = AppConfig::parse(src);
+        let toml = r#"
+            font_family = 'SF Mono'
+            font_size = 99
+            theme = "light"
+            background = "112233"
+            scrollback_bytes = 500
+        "#;
+        let cfg = AppConfig::parse(toml);
         assert_eq!(cfg.font_family, "SF Mono");
         assert_eq!(cfg.font_size, MAX_FONT_SIZE_PT);
-        assert_eq!(cfg.theme.fg, [0x11, 0x22, 0x33]);
-        assert_eq!(cfg.theme.bg, [0x44, 0x55, 0x66]);
+        assert_eq!(cfg.theme.bg, [0x11, 0x22, 0x33]);
+        assert_eq!(cfg.theme.fg, [0x24, 0x29, 0x2f]);
         assert_eq!(cfg.scrollback_bytes, MIN_SCROLLBACK_BYTES);
     }
 
     #[test]
     fn test_parse_rejects_malformed_values_without_panic() {
-        // マルチバイト文字 "#ああ" や "+1+2+3" でパニック・誤パースしないこと
+        // マルチバイト文字の HEX 色や `+` 付き HEX でパニックせず拒否されること
         assert_eq!(parse_hex_rgb("#ああ"), None);
-        assert_eq!(parse_hex_rgb("+1+2+3"), None);
-        assert_eq!(parse_hex_rgb("#aabbcc"), Some([0xaa, 0xbb, 0xcc]));
-        assert_eq!(parse_hex_rgb("123456"), Some([0x12, 0x34, 0x56]));
-        assert_eq!(parse_hex_rgb("#12345"), None);
-        assert_eq!(parse_hex_rgb("zzzzzz"), None);
+        assert_eq!(parse_hex_rgb("#+1+2+3"), None);
+        assert_eq!(parse_hex_rgb("#12345g"), None);
 
-        // 不正な TOML 値（未閉じ引用符・多重引用符・余剰トークン・連続アンダースコア等）は既定値を維持
-        let bad = r##"
-[font]
-family = "A" "B"
-size = "not-a-number"
-[colors]
-foreground = "#ああ"
-[terminal]
-scrollback_bytes = 1__000_
-"##;
-        let cfg = AppConfig::parse(bad);
+        // 不正な TOML 値（未クォート・三重引用符・閉じ忘れ・後続トークン・不正 `_`・廃止別名）は既定値を維持
+        let toml = "\u{FEFF}[font]\n\
+            family = Menlo\n\
+            size = 1_.5\n\
+            [colors]\n\
+            foreground = \"#ああ\"\n\
+            background = \"#112233\" extra\n\
+            cursor = \"\"\"#ffffff\"\"\"\n\
+            [terminal]\n\
+            scrollback = 300000\n\
+            scrollback_bytes = 100__000\n";
+        let cfg = AppConfig::parse(toml);
         assert_eq!(cfg, AppConfig::default());
+    }
 
-        let fallback = AppConfig::load_from(Path::new("/nonexistent/tent/config.toml"));
-        assert_eq!(fallback, AppConfig::default());
+    #[test]
+    fn test_parse_toml_spec_features() {
+        // 16 進・`+` 符号・文字列エスケープ・複数行配列が正しく扱われること
+        let toml = r#"
+            [font]
+            family = "Caf\u00e9\bMono"
+            size = 14.5
+
+            [extra]
+            arr = [
+                [1, 2],
+                [3, 4],
+            ]
+
+            [terminal]
+            scrollback_bytes = 0x100000
+        "#;
+        let cfg = AppConfig::parse(toml);
+        assert_eq!(cfg.font_family, "Café\u{0008}Mono");
+        assert!((cfg.font_size - 14.5).abs() < 0.01);
+        assert_eq!(cfg.scrollback_bytes, 0x10_0000);
+
+        // `+` 符号付き 10 進数も受理されること
+        let cfg2 = AppConfig::parse("[terminal]\nscrollback_bytes = +200000\n");
+        assert_eq!(cfg2.scrollback_bytes, 200_000);
+    }
+
+    #[test]
+    fn test_load_from_candidates_priority_and_fallback() {
+        let base = std::env::temp_dir().join(format!(
+            "tent_config_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = AppConfig::candidate_paths_for_home(&base);
+        assert_eq!(paths.len(), 2);
+
+        // どちらも存在しない場合は既定値
+        assert_eq!(
+            AppConfig::load_from_candidates(&paths),
+            AppConfig::default()
+        );
+
+        // 2 番目（~/.config/tent/config.toml）だけ存在する場合はそれが読まれる
+        fs::create_dir_all(paths[1].parent().unwrap()).unwrap();
+        fs::write(&paths[1], "[font]\nsize = 16.0\n").unwrap();
+        let cfg_second = AppConfig::load_from_candidates(&paths);
+        assert!((cfg_second.font_size - 16.0).abs() < 0.01);
+
+        // 1 番目（Library/Application Support/TenT/config.toml）が存在する場合は 1 番目が優先
+        fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+        fs::write(&paths[0], "[font]\nsize = 18.0\n").unwrap();
+        let cfg_first = AppConfig::load_from_candidates(&paths);
+        assert!((cfg_first.font_size - 18.0).abs() < 0.01);
+
+        // 1 番目がディレクトリで読めない場合は 2 番目へフォールバック
+        fs::remove_file(&paths[0]).unwrap();
+        fs::create_dir(&paths[0]).unwrap();
+        let cfg_fallback = AppConfig::load_from_candidates(&paths);
+        assert!((cfg_fallback.font_size - 16.0).abs() < 0.01);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_resolve_valid_shell_path_lookup_and_validation() {
+        // PATH 上のコマンド名（sh）を解決できること
+        let resolved_sh = resolve_valid_shell_from(Some("sh"));
+        assert!(resolved_sh.ends_with("/sh"));
+        assert!(is_executable_file(Path::new(&resolved_sh)));
+
+        // 引数付きや存在しないパスはフォールバックされること
+        let fallback_arg = resolve_valid_shell_from(Some("/bin/zsh -l"));
+        assert!(!fallback_arg.contains(' '));
+        assert!(is_executable_file(Path::new(&fallback_arg)));
+
+        let fallback_missing = resolve_valid_shell_from(Some("/no/such/shell/xyz"));
+        assert_ne!(fallback_missing, "/no/such/shell/xyz");
+        assert!(is_executable_file(Path::new(&fallback_missing)));
     }
 }

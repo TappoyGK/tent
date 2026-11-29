@@ -74,20 +74,21 @@ family = "Menlo"          # 等幅フォント名（ターミナルペイン本�
 size = 13.5               # 既定フォントサイズ（pt、範囲: 8.0 〜 36.0）
 
 [colors]
-theme = "nord"            # プリセット: "default" / "nord" / "dracula" / "tokyo-night" / "solarized-dark" / "gruvbox-dark"
+theme = "nord"            # プリセット: "default" / "tokyo-night" / "nord" / "solarized-dark" / "gruvbox-dark" / "light"
 # background = "#10141c"  # 任意で 6 桁 HEX 個別上書きが可能（ターミナルペイン本体に適用）
 # foreground = "#d8dee9"
 # cursor = "#88c0d0"
 
 [terminal]
-shell = "/bin/zsh"        # 新規ペイン起動時のシェル（未設定時は $SHELL → /bin/zsh）
+shell = "/bin/zsh"        # 新規ペイン起動時のシェル（パス・`~` 展開・`PATH` 検索に対応。引数付き文字列は不可。未設定時は $SHELL → /bin/zsh）
 scrollback_bytes = 1000000 # スクロールバック上限（バイト数、既定: 1,000,000 ≒ 約 1MB）
 ```
 
 > [!NOTE]
 > - `Cmd+=` / `Cmd+-` によるフォントサイズ変更はフォーカス中のターミナルペイン単位で動作し、セッション終了時にはリセットされます（永続的な既定サイズは `[font] size` で設定します）。
 > - `[colors]` と `[font] family` はターミナルペイン本体と IME プリエディットに適用されます（サイドバーやステータスバー等の UI クロームは固定テーマです）。
-> - `[terminal]`（`shell` / `scrollback_bytes`）の変更を反映するには、常駐 PTY デーモンの再起動が必要です。
+> - `[terminal]`（`shell` / `scrollback_bytes`）の変更を反映するには、常駐 PTY デーモンの再起動が必要です。TenT を終了したうえで `pkill -f 'tent --daemon'` を実行してから再起動してください（デーモンを再起動すると既存のシェル・TUI セッションはすべて終了します）。
+> - 設定ファイルの構文エラーや存在しないフォント名・シェル指定などの警告は `~/Library/Logs/TenT/config.log` に記録されます。
 
 ## 構成
 

@@ -130,7 +130,7 @@ impl Renderer {
                     "  Cmd+F            ペイン内検索（Enter / Shift+Enter / Cmd+G / Cmd+Shift+G / Esc）\n",
                     "  Cmd+K            画面・スクロールバックをクリア\n",
                     "  Cmd+= / Cmd+-    フォントサイズ拡大 / 縮小（フォーカス中ペイン）\n",
-                    "  Cmd+Shift+0 / Opt+0  フォントサイズ初期化\n",
+                    "  Cmd+Shift+0 / Cmd+Opt+0  フォントサイズ初期化\n",
                     "  Cmd+Opt+R        TenT 本体再起動\n",
                     "  Cmd+/ / Cmd+?    このヘルプを表示 / 閉じる\n",
                 );

@@ -133,7 +133,10 @@ impl TentApp {
             last_sync_at: std::time::Instant::now(),
         });
         if target.is_browser() {
+            crate::browser::set_browser_search_active(true);
             self.focus_terminal_view();
+        } else {
+            crate::browser::set_browser_search_active(false);
         }
         if has_initial {
             self.update_search_results(true);
@@ -143,6 +146,7 @@ impl TentApp {
 
     pub(crate) fn close_search(&mut self) {
         if let Some(search) = self.search.take() {
+            crate::browser::set_browser_search_active(false);
             if let SearchTarget::Browser(pid) = search.target {
                 self.browsers.clear_find_highlight(pid);
                 if self
@@ -410,10 +414,15 @@ impl TentApp {
         ) {
             self.close_url_bar_edit();
         }
-        // 検索バー編集中でも検索操作以外のナビゲーションを受けたら検索を閉じる
+        // 検索バー編集中でも検索操作・フォントサイズ変更以外のナビゲーションを受けたら検索を閉じる
         if !matches!(
             shortcut,
-            AppShortcut::Copy | AppShortcut::Paste | AppShortcut::Find
+            AppShortcut::Copy
+                | AppShortcut::Paste
+                | AppShortcut::Find
+                | AppShortcut::FontSizeIncrease
+                | AppShortcut::FontSizeDecrease
+                | AppShortcut::FontSizeReset
         ) {
             self.close_search();
         }

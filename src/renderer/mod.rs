@@ -381,6 +381,19 @@ impl Renderer {
         // 日本語漢字が中国語簡体字フォント（PingFang SC 等）へフォールバックしないよう ja-JP ロケールを明示
         let mut font_db = glyphon::fontdb::Database::new();
         font_db.load_system_fonts();
+        let font_family = if font_db.faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(&font_family))
+        }) {
+            font_family
+        } else {
+            crate::config::log_config_warning(&format!(
+                "TenT: configured font family `{font_family}` not found, falling back to `{}`",
+                crate::config::DEFAULT_FONT_FAMILY
+            ));
+            crate::config::DEFAULT_FONT_FAMILY.to_string()
+        };
         let mut font_system = FontSystem::new_with_locale_and_db("ja-JP".to_string(), font_db);
         font_system.db_mut().set_monospace_family(&font_family);
         let swash_cache = SwashCache::new();
