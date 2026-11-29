@@ -93,7 +93,6 @@ impl BrowserHistory {
                 return false;
             }
             existing.title = title;
-            existing.last_visited = unix_now_secs();
             return true;
         }
         self.record_visit(&url, &title)
@@ -230,12 +229,16 @@ mod tests {
         assert!(h.record_visit("https://docs.rs/wry", "wry - Rust"));
         assert!(h.record_visit("https://github.com/TappoyGK/tent", "TenT Repo Updated"));
 
-        // 前方一致が部分一致・タイトル一致より優先されること
+        // 前方一致 > URL 部分一致 > タイトル部分一致の順位になること
+        assert!(h.record_visit("https://example.com/search?q=github", "Search"));
+        assert!(h.record_visit("https://example.org/docs", "GitHub Guide"));
         let res = h.search("github", 5);
-        assert_eq!(res.len(), 1);
+        assert_eq!(res.len(), 3);
         assert_eq!(res[0].url, "https://github.com/TappoyGK/tent");
         assert_eq!(res[0].title, "TenT Repo Updated");
         assert_eq!(res[0].visit_count, 2);
+        assert_eq!(res[1].url, "https://example.com/search?q=github");
+        assert_eq!(res[2].url, "https://example.org/docs");
 
         // タイトル部分一致でもヒットすること
         let by_title = h.search("rust", 5);
@@ -246,7 +249,43 @@ mod tests {
         h.save();
         let reloaded = BrowserHistory::load_from(path.clone());
         let all = reloaded.search("", 10);
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 4);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_history_update_title_preserves_last_visited_and_prunes_at_max() {
+        let path = std::env::temp_dir().join(format!(
+            "tent_history_prune_test_{}_{}.tsv",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut h = BrowserHistory::load_from(path.clone());
+
+        assert!(h.record_visit("https://example.com/old", "Old"));
+        assert!(h.record_visit("https://example.com/new", "New"));
+        // old を古く、new を新しく固定
+        h.entries[0].last_visited = 100;
+        h.entries[1].last_visited = 200;
+
+        // タイトル更新しても last_visited は変わらず、順位も入れ替わらないこと
+        assert!(h.update_title("https://example.com/old", "(3) Old"));
+        assert_eq!(h.entries[0].last_visited, 100);
+        assert_eq!(h.entries[0].title, "(3) Old");
+        let ordered = h.search("", 5);
+        assert_eq!(ordered[0].url, "https://example.com/new");
+        assert_eq!(ordered[1].url, "https://example.com/old");
+
+        // 上限 500 件を超えると古いエントリが切り捨てられること
+        for i in 0..(MAX_HISTORY_ENTRIES + 20) {
+            assert!(h.record_visit(&format!("https://site{i}.example/"), ""));
+        }
+        assert_eq!(h.entries.len(), MAX_HISTORY_ENTRIES);
+        assert!(!h.entries.iter().any(|e| e.url == "https://example.com/old"));
 
         let _ = fs::remove_file(&path);
     }

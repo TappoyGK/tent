@@ -83,9 +83,6 @@ impl TentApp {
         if let Some(ws) = self.workspace.as_mut() {
             ws.update_browser_url(edit.pane_id, url.clone());
         }
-        if self.browser_history.record_visit(&url, "") {
-            self.browser_history.save();
-        }
         self.browsers.navigate(edit.pane_id, &url);
         self.browsers.focus_webview(edit.pane_id);
         self.save_state();

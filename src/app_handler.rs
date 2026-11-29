@@ -178,6 +178,7 @@ impl ApplicationHandler for TentApp {
             }
             AppEvent::BrowserUrlChanged { pane_id, url } => {
                 // サブフレームの URL で上書きされないよう、実メインフレームの URL を優先して同期
+                // 履歴への記録は sync_live_browser_urls() 内で実際にメインフレームへ表示された URL のみ行う
                 let live_changed = self.sync_live_browser_urls();
                 let mut changed = live_changed;
                 if !live_changed
@@ -188,14 +189,6 @@ impl ApplicationHandler for TentApp {
                     changed = true;
                 }
                 if changed {
-                    if let Some((rec_url, rec_title)) = self
-                        .workspace
-                        .as_ref()
-                        .and_then(|ws| ws.browser_url_and_title(pane_id))
-                        && self.browser_history.record_visit(&rec_url, &rec_title)
-                    {
-                        self.browser_history.save();
-                    }
                     self.last_snapshot_poll =
                         Instant::now() - SNAPSHOT_POLL_INTERVAL + Duration::from_millis(500);
                     self.save_state();
@@ -207,19 +200,17 @@ impl ApplicationHandler for TentApp {
                 let title_changed = self
                     .workspace
                     .as_mut()
-                    .is_some_and(|ws| ws.update_browser_title(pane_id, title));
+                    .is_some_and(|ws| ws.update_browser_title(pane_id, title.clone()));
                 if url_changed {
                     self.save_state();
                 }
+                if !title.is_empty()
+                    && let Some(live_url) = self.browsers.live_url(pane_id)
+                    && self.browser_history.update_title(&live_url, &title)
+                {
+                    self.browser_history.save();
+                }
                 if url_changed || title_changed {
-                    if let Some((rec_url, rec_title)) = self
-                        .workspace
-                        .as_ref()
-                        .and_then(|ws| ws.browser_url_and_title(pane_id))
-                        && self.browser_history.update_title(&rec_url, &rec_title)
-                    {
-                        self.browser_history.save();
-                    }
                     self.last_snapshot_poll =
                         Instant::now() - SNAPSHOT_POLL_INTERVAL + Duration::from_millis(300);
                     self.request_redraw_now();

@@ -9,7 +9,7 @@ use objc2_app_kit::{
     NSColor, NSControl, NSEvent, NSFocusRingType, NSFont, NSTextField, NSTextView, NSView, NSWindow,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSString};
+use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSRange, NSString};
 
 use crate::layout::Rect;
 use crate::platform::AppProxy;
@@ -185,6 +185,23 @@ impl SuggestionState {
     }
 }
 
+fn apply_url_and_move_caret_to_end(control: &NSControl, text_view: &NSTextView, url: &str) {
+    let ns_url = NSString::from_str(url);
+    control.setStringValue(&ns_url);
+    let range = NSRange {
+        location: ns_url.length(),
+        length: 0,
+    };
+    unsafe {
+        let editor: *mut AnyObject = msg_send![control, currentEditor];
+        if !editor.is_null() {
+            let _: () = msg_send![editor, setSelectedRange: range];
+        } else {
+            let _: () = msg_send![text_view, setSelectedRange: range];
+        }
+    }
+}
+
 struct TentUrlFieldDelegateIvars {
     proxy: AppProxy,
     suppress_end_editing: Rc<Cell<bool>>,
@@ -204,19 +221,19 @@ define_class!(
         fn control_text_view_do_command(
             &self,
             control: &NSControl,
-            _text_view: &NSTextView,
+            text_view: &NSTextView,
             command_selector: Sel,
         ) -> Bool {
             if command_selector == sel!(moveDown:) || command_selector == sel!(insertTab:) {
                 if let Some(url) = self.ivars().suggestions.borrow_mut().step_selection(1) {
-                    control.setStringValue(&NSString::from_str(&url));
+                    apply_url_and_move_caret_to_end(control, text_view, &url);
                     return Bool::YES;
                 }
                 return Bool::NO;
             }
             if command_selector == sel!(moveUp:) || command_selector == sel!(insertBacktab:) {
                 if let Some(url) = self.ivars().suggestions.borrow_mut().step_selection(-1) {
-                    control.setStringValue(&NSString::from_str(&url));
+                    apply_url_and_move_caret_to_end(control, text_view, &url);
                     return Bool::YES;
                 }
                 return Bool::NO;

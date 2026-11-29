@@ -255,20 +255,6 @@ impl Workspace {
         false
     }
 
-    pub fn browser_url_and_title(&self, pane_id: PaneId) -> Option<(String, String)> {
-        for slot in &self.slots {
-            for tree in [slot.browser_root.as_ref(), slot.root.as_ref()]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(b) = tree.pane(pane_id).and_then(Pane::as_browser) {
-                    return Some((b.url.clone(), b.title.clone()));
-                }
-            }
-        }
-        None
-    }
-
     pub fn update_browser_audio(&mut self, pane_id: PaneId, is_playing: bool) -> bool {
         for slot in &mut self.slots {
             for tree in [slot.browser_root.as_mut(), slot.root.as_mut()]
