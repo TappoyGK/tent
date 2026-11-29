@@ -1,4 +1,5 @@
 mod download;
+mod history;
 mod macos_monitor;
 mod scripts;
 mod url;
@@ -8,8 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{NewWindowResponse, Rect as WryRect, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, Rect as WryRect, WebView, WebViewBuilder};
 
+pub use history::BrowserHistory;
 pub use macos_monitor::{current_macos_modifiers, install_macos_shortcut_monitor};
 use scripts::IN_TAB_FULLSCREEN_JS;
 pub use url::{BrowserPaneMeta, DEFAULT_BROWSER_URL, escape_js_string, normalize_url_input};
@@ -18,11 +20,38 @@ use crate::layout::Rect;
 use crate::platform::{AppProxy, NativeWindow};
 use crate::terminal_pane::{AppEvent, PaneId};
 
+const BROWSER_ZOOM_STEPS: &[f64] = &[
+    0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
+
+/// 現在のズーム率から 1 段拡大（`dir > 0`）・縮小（`dir < 0`）・リセット（`dir == 0`）した値を返す
+pub fn step_browser_zoom(current: f64, dir: i8) -> f64 {
+    if dir == 0 {
+        return 1.0;
+    }
+    if dir > 0 {
+        for &step in BROWSER_ZOOM_STEPS {
+            if step > current + 0.01 {
+                return step;
+            }
+        }
+        *BROWSER_ZOOM_STEPS.last().unwrap_or(&3.0)
+    } else {
+        for &step in BROWSER_ZOOM_STEPS.iter().rev() {
+            if step < current - 0.01 {
+                return step;
+            }
+        }
+        *BROWSER_ZOOM_STEPS.first().unwrap_or(&0.5)
+    }
+}
+
 struct ManagedWebView {
     webview: WebView,
     last_bounds: (f64, f64, f64, f64),
     visible: bool,
     in_flight: Arc<AtomicBool>,
+    zoom_level: f64,
 }
 
 /// NativeWindow のコンテナビュー（TentRootView）上に兄弟配置する WKWebView 群を管理する
@@ -97,6 +126,7 @@ impl BrowserManager {
                 }
             } else {
                 let proxy_nav = self.proxy.clone();
+                let proxy_load = self.proxy.clone();
                 let proxy_title = self.proxy.clone();
                 let proxy_popup = self.proxy.clone();
                 let proxy_ipc = self.proxy.clone();
@@ -136,6 +166,17 @@ impl BrowserManager {
                         }
                         true
                     })
+                    .with_on_page_load_handler(move |event, committed_url| {
+                        if matches!(event, PageLoadEvent::Started)
+                            && (committed_url.starts_with("http://")
+                                || committed_url.starts_with("https://"))
+                        {
+                            let _ = proxy_load.send_event(AppEvent::BrowserPageCommitted {
+                                pane_id: id,
+                                url: committed_url,
+                            });
+                        }
+                    })
                     .with_document_title_changed_handler(move |title| {
                         let _ = proxy_title
                             .send_event(AppEvent::BrowserTitleChanged { pane_id: id, title });
@@ -166,6 +207,7 @@ impl BrowserManager {
                                 last_bounds: bounds_tuple,
                                 visible: true,
                                 in_flight: Arc::new(AtomicBool::new(false)),
+                                zoom_level: 1.0,
                             },
                         );
                         cursor_rects_dirty = true;
@@ -203,6 +245,7 @@ impl BrowserManager {
             size: LogicalSize::new(lw, lh).into(),
         };
         let proxy_nav = self.proxy.clone();
+        let proxy_load = self.proxy.clone();
         let proxy_title = self.proxy.clone();
         let proxy_popup = self.proxy.clone();
         let proxy_ipc = self.proxy.clone();
@@ -242,6 +285,22 @@ impl BrowserManager {
                 }
                 true
             })
+            .with_on_page_load_handler({
+                // バックグラウンド先読みの初回ロードは履歴へ数えず、以降の遷移から記録する
+                let skip_initial = AtomicBool::new(true);
+                move |event, committed_url| {
+                    if matches!(event, PageLoadEvent::Started)
+                        && !skip_initial.swap(false, Ordering::AcqRel)
+                        && (committed_url.starts_with("http://")
+                            || committed_url.starts_with("https://"))
+                    {
+                        let _ = proxy_load.send_event(AppEvent::BrowserPageCommitted {
+                            pane_id: id,
+                            url: committed_url,
+                        });
+                    }
+                }
+            })
             .with_document_title_changed_handler(move |title| {
                 let _ =
                     proxy_title.send_event(AppEvent::BrowserTitleChanged { pane_id: id, title });
@@ -271,6 +330,7 @@ impl BrowserManager {
                         last_bounds: bounds_tuple,
                         visible: false,
                         in_flight: Arc::new(AtomicBool::new(false)),
+                        zoom_level: 1.0,
                     },
                 );
             }
@@ -372,6 +432,19 @@ impl BrowserManager {
         }
     }
 
+    /// 指定ブラウザペインのページズームを変更（`dir > 0` 拡大 / `dir < 0` 縮小 / `dir == 0` 100% 初期化）する
+    pub fn zoom_pane(&mut self, pane_id: PaneId, dir: i8) -> Option<f64> {
+        let managed = self.views.get_mut(&pane_id)?;
+        let next = step_browser_zoom(managed.zoom_level, dir);
+        if (next - managed.zoom_level).abs() < 0.001 && dir != 0 {
+            return Some(managed.zoom_level);
+        }
+        if managed.webview.zoom(next).is_ok() {
+            managed.zoom_level = next;
+        }
+        Some(managed.zoom_level)
+    }
+
     /// 2本指スワイプの予備動作インジケータ（画面左右端の矢印ピル）を更新する
     pub fn set_swipe_preview(&self, pane_id: PaneId, dir: i8, progress: f32, ready: bool) {
         let Some(managed) = self.views.get(&pane_id) else {
@@ -422,6 +495,14 @@ impl BrowserManager {
             }
         }
         out
+    }
+
+    /// 指定 WebView の現在のメインフレーム実 URL を返す
+    pub fn live_url(&self, pane_id: PaneId) -> Option<String> {
+        self.views
+            .get(&pane_id)
+            .and_then(|m| m.webview.url().ok())
+            .filter(|u| !u.is_empty())
     }
 
     /// 全 WebView で実際に音声が出ているか（ミュート自動再生を除外）を非同期照会する
@@ -534,4 +615,19 @@ impl BrowserManager {
 
     #[cfg(not(target_os = "macos"))]
     pub fn capture_snapshots(&self, _target_ids: &[PaneId]) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_step_browser_zoom() {
+        assert!((step_browser_zoom(1.0, 1) - 1.1).abs() < 1e-6);
+        assert!((step_browser_zoom(1.1, 1) - 1.25).abs() < 1e-6);
+        assert!((step_browser_zoom(1.0, -1) - 0.9).abs() < 1e-6);
+        assert!((step_browser_zoom(3.0, 1) - 3.0).abs() < 1e-6);
+        assert!((step_browser_zoom(0.5, -1) - 0.5).abs() < 1e-6);
+        assert!((step_browser_zoom(1.75, 0) - 1.0).abs() < 1e-6);
+    }
 }

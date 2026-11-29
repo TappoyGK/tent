@@ -56,8 +56,8 @@ cargo test
 | `Cmd+C` / `Cmd+V` | コピー / ペースト |
 | `Cmd+F` | ペイン内検索（ターミナル・内蔵ブラウザ両対応、`Enter` / `Shift+Enter` / `Cmd+G` / `Cmd+Shift+G` / `Esc`） |
 | `Cmd+K` | 画面・スクロールバックをクリア |
-| `Cmd+=` / `Cmd+-` | フォーカス中ペインのフォントサイズ拡大 / 縮小（`Cmd++` / テンキー `+/-` 対応） |
-| `Cmd+Shift+0` / `Cmd+Opt+0` | フォーカス中ペインのフォントサイズを既定値へ初期化 |
+| `Cmd+=` / `Cmd+-` | フォーカス中ペインのフォントサイズ／ブラウザページズーム拡大・縮小（`Cmd++` / テンキー `+/-` 対応） |
+| `Cmd+Shift+0` / `Cmd+Opt+0` | フォーカス中ペインのフォントサイズ／ブラウザページズームを既定値へ初期化 |
 | `Cmd+Opt+R` | TenT 本体再起動（デーモン上のセッションは維持） |
 | `Cmd+/` / `Cmd+?` | ショートカットヘルプ表示 |
 
@@ -116,6 +116,7 @@ src/
 ## データ・ログの保存先
 
 - セッション状態: `~/.config/tent/state.conf`
+- ブラウザ訪問履歴: `~/.config/tent/browser_history.tsv`
 - デーモンソケット: `~/.config/tent/daemon.sock`
 - 設定ファイル: `~/Library/Application Support/TenT/config.toml`（フォールバック: `~/.config/tent/config.toml`）
 - 設定警告ログ: `~/Library/Logs/TenT/config.log`
