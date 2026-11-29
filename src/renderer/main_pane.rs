@@ -8,8 +8,8 @@ use crate::layout::{AppLayout, Rect};
 use crate::slot::{Pane, Slot, Workspace};
 use crate::terminal_pane::PaneId;
 
-use super::primitives::{RectInstance, is_wide_char, safe_bounds};
-use super::{CachedMainSpan, CachedPaneVisual, RenderOverlays, Renderer};
+use super::primitives::{ImageInstance, RectInstance, is_wide_char, safe_bounds};
+use super::{CachedMainSpan, CachedPaneVisual, ImageDrawKey, RenderOverlays, Renderer};
 
 pub(super) struct MainPaneBuildResult {
     pub cursor_area: Option<(f32, f32, f32, f32)>,
@@ -175,6 +175,7 @@ impl Renderer {
         now: Instant,
         overlays: &RenderOverlays<'_>,
         rects: &mut Vec<RectInstance>,
+        image_draws: &mut Vec<(ImageDrawKey, ImageInstance)>,
     ) -> MainPaneBuildResult {
         let mut cursor_area: Option<(f32, f32, f32, f32)> = None;
         let mut ime_occlude: Option<(PaneId, usize, f32, f32)> = None;
@@ -252,26 +253,23 @@ impl Renderer {
                     );
 
                     if !label.is_empty() {
-                        let stacked: String = label
-                            .chars()
-                            .take(18)
-                            .map(|c| c.to_string())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let fs = (10.0 * scale_factor).max(9.0);
-                        let lh = (fs * 1.25).ceil();
-                        let mut buf = Buffer::new(&mut self.font_system, Metrics::new(fs, lh));
-                        buf.set_wrap(Wrap::None);
+                        let fs = (10.5 * scale_factor).max(9.0);
                         let text_y = led_y + led_size + 6.0 * scale_factor;
-                        let avail_h = (prect.bottom() - text_y - 4.0 * scale_factor).max(1.0);
-                        buf.set_size(Some(prect.w), Some(avail_h));
-                        let attrs = Attrs::new()
-                            .family(Family::Name("Hiragino Sans"))
-                            .color(Color::rgb(0x9a, 0xa5, 0xba));
-                        buf.set_text(&stacked, &attrs, Shaping::Advanced, None);
-                        buf.shape_until_scroll(&mut self.font_system, false);
-                        let text_x = prect.x + ((prect.w - fs) * 0.5).max(2.0);
-                        collapsed_labels.push((text_x, text_y, prect, buf));
+                        let avail_h = (prect.bottom() - text_y - 4.0 * scale_factor).max(0.0);
+                        if let Some((rot_w, rot_h)) =
+                            self.ensure_vertical_label_texture(pid, &label, fs, avail_h as u32)
+                        {
+                            let draw_w = (rot_w as f32).min(prect.w - 2.0 * scale_factor).max(1.0);
+                            let draw_h = (rot_h as f32).min(avail_h).max(1.0);
+                            let text_x = prect.x + ((prect.w - draw_w) * 0.5).max(1.0);
+                            image_draws.push((
+                                ImageDrawKey::VerticalLabel(pid),
+                                ImageInstance {
+                                    pos: [text_x, text_y],
+                                    size: [draw_w, draw_h],
+                                },
+                            ));
+                        }
                     }
                 }
                 continue;
@@ -501,6 +499,8 @@ impl Renderer {
                 self.push_border(rects, prect, bw, bcolor);
             }
         }
+        self.vertical_label_textures
+            .retain(|id, _| collapsed_ids.contains(id));
         MainPaneBuildResult {
             cursor_area,
             ime_occlude,
