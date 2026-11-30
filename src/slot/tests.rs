@@ -316,27 +316,4 @@ fn test_pane_minimize_layout_focus_and_persistence() {
         } if matches!(*first, SavedPaneTree::Leaf { minimized: false, .. })
             && matches!(*second, SavedPaneTree::Browser { minimized: false, .. })
     ));
-
-    // 6. 非最小化ペイン(2,3)と共存する最小化ペイン(1)を一時展開したとき、
-    //    隣ペイン(2,3)の矩形幅が変わらない（オーバーレイ展開で SIGWINCH を発生させない）こと
-    let slot = crate::slot::Slot {
-        root: Some(tree),
-        focused_pane: Some(2),
-        last_cwd: PathBuf::from("/tmp"),
-        saved_tree: None,
-        view_mode: crate::slot::SlotViewMode::Panes,
-        browser_root: None,
-        browser_focused_pane: None,
-        minimized_panes: [1].into_iter().collect(),
-    };
-    let rects_when_collapsed = slot.compute_pane_rects(area, gap);
-    let mut slot_overlay = slot;
-    slot_overlay.focused_pane = Some(1);
-    assert_eq!(slot_overlay.overlay_pane_id(), Some(1));
-    let rects_when_overlay = slot_overlay.compute_pane_rects(area, gap);
-    // 隣ペイン 2 の幅は一切変わらないこと
-    assert!((rect_of(&rects_when_overlay, 2).w - rect_of(&rects_when_collapsed, 2).w).abs() < 0.5);
-    // オーバーレイペイン 1 は末尾（最前面）にあり、元の ratio (0.4 -> 400px) で展開していること
-    assert_eq!(rects_when_overlay.last().unwrap().0, 1);
-    assert!((rect_of(&rects_when_overlay, 1).w - 400.0).abs() < 0.5);
 }

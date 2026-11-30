@@ -272,20 +272,6 @@ impl Slot {
             .is_some_and(|id| self.minimized_panes.contains(&id))
     }
 
-    /// 非最小化ペインと共存している最小化ペインが一時展開中のとき、そのオーバーレイ対象 PaneId を返す
-    /// （全ペイン最小化時は重畳不要なので None）
-    pub fn overlay_pane_id(&self) -> Option<PaneId> {
-        let fid = self.active_focused_pane()?;
-        if !self.minimized_panes.contains(&fid) {
-            return None;
-        }
-        let tree = self.active_tree_ref()?;
-        let mut all_ids = Vec::new();
-        tree.collect_pane_ids(&mut all_ids);
-        let has_non_minimized = all_ids.iter().any(|id| !self.minimized_panes.contains(id));
-        has_non_minimized.then_some(fid)
-    }
-
     /// ペインが現在折りたたまれたバーとして表示されているか（最小化ONかつ非フォーカス）
     pub fn is_pane_collapsed(&self, id: PaneId) -> bool {
         self.minimized_panes.contains(&id) && self.active_focused_pane() != Some(id)
@@ -296,75 +282,55 @@ impl Slot {
         (gap * 4.5).max(4.0)
     }
 
-    fn compute_tree_rects(
-        tree: &PaneNode,
-        area: Rect,
-        gap: f32,
-        focused: Option<PaneId>,
-        minimized: &HashSet<PaneId>,
-        overlay_id: Option<PaneId>,
-    ) -> Vec<(PaneId, Rect)> {
-        let bar_size = Self::collapsed_bar_size(gap);
-        if let Some(ov_id) = overlay_id {
-            // ベースレイアウトは全最小化ペインを畳んだ状態のまま維持（隣ペインの幅を変えず SIGWINCH を防ぐ）
-            let mut base = Vec::new();
-            tree.compute_rects_with_collapsed(area, gap, bar_size, None, minimized, &mut base);
-            let mut expanded = Vec::new();
-            tree.compute_rects_with_collapsed(
-                area,
-                gap,
-                bar_size,
-                Some(ov_id),
-                minimized,
-                &mut expanded,
-            );
-            if let Some((_, ov_rect)) = expanded.into_iter().find(|(id, _)| *id == ov_id) {
-                base.retain(|(id, _)| *id != ov_id);
-                // 最前面描画・ヒットテスト優先のため末尾に配置
-                base.push((ov_id, ov_rect));
-            }
-            return base;
-        }
+    pub fn compute_pane_rects(&self, area: Rect, gap: f32) -> Vec<(PaneId, Rect)> {
         let mut out = Vec::new();
-        tree.compute_rects_with_collapsed(area, gap, bar_size, focused, minimized, &mut out);
+        let bar_size = Self::collapsed_bar_size(gap);
+        let focused = self.active_focused_pane();
+        match self.view_mode {
+            SlotViewMode::Panes => {
+                if let Some(root) = &self.root {
+                    root.compute_rects_with_collapsed(
+                        area,
+                        gap,
+                        bar_size,
+                        focused,
+                        &self.minimized_panes,
+                        &mut out,
+                    );
+                }
+            }
+            SlotViewMode::Browser => {
+                if let Some(broot) = &self.browser_root {
+                    broot.compute_rects_with_collapsed(
+                        area,
+                        gap,
+                        bar_size,
+                        focused,
+                        &self.minimized_panes,
+                        &mut out,
+                    );
+                }
+            }
+        }
         out
     }
 
-    pub fn compute_pane_rects(&self, area: Rect, gap: f32) -> Vec<(PaneId, Rect)> {
-        let Some(tree) = self.active_tree_ref() else {
-            return Vec::new();
-        };
-        Self::compute_tree_rects(
-            tree,
-            area,
-            gap,
-            self.active_focused_pane(),
-            &self.minimized_panes,
-            self.overlay_pane_id(),
-        )
-    }
-
     pub fn resize_to_area(&mut self, area: Rect, gap: f32, cell_w: f32, cell_h: f32) {
-        let Some(root_ref) = self.root.as_ref() else {
-            return;
-        };
-        let focused = self.focused_pane.or_else(|| Some(root_ref.first_pane_id()));
-        let overlay_id = focused.filter(|fid| {
-            if !self.minimized_panes.contains(fid) {
-                return false;
-            }
-            let mut ids = Vec::new();
-            root_ref.collect_pane_ids(&mut ids);
-            ids.iter().any(|id| !self.minimized_panes.contains(id))
-        });
-        let rects = Self::compute_tree_rects(
-            root_ref,
-            area,
-            gap,
-            focused,
-            &self.minimized_panes,
-            overlay_id,
-        );
+        let mut rects = Vec::new();
+        let bar_size = Self::collapsed_bar_size(gap);
+        let focused = self
+            .focused_pane
+            .or_else(|| self.root.as_ref().map(PaneNode::first_pane_id));
+        if let Some(root) = &self.root {
+            root.compute_rects_with_collapsed(
+                area,
+                gap,
+                bar_size,
+                focused,
+                &self.minimized_panes,
+                &mut rects,
+            );
+        }
         let minimized = &self.minimized_panes;
         if let Some(root) = &mut self.root {
             for (pid, rect) in rects {
