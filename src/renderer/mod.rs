@@ -65,6 +65,22 @@ struct CachedPaneVisual {
 type FooterCacheKey = (Vec<(String, bool)>, u32, u32);
 type SearchCacheKey = (String, String, bool, u32, u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ImageDrawKey {
+    Browser(PaneId),
+    VerticalLabel(PaneId),
+}
+
+pub(super) struct CachedVerticalLabel {
+    pub label: String,
+    pub font_size_key: u32,
+    pub max_len_px: u32,
+    pub texture: wgpu::Texture,
+    pub bind_group: wgpu::BindGroup,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -84,6 +100,7 @@ pub struct Renderer {
     image_instance_buffer: wgpu::Buffer,
     image_instance_capacity: usize,
     browser_textures: HashMap<PaneId, (wgpu::Texture, wgpu::BindGroup, u32, u32)>,
+    vertical_label_textures: HashMap<PaneId, CachedVerticalLabel>,
 
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -467,6 +484,7 @@ impl Renderer {
             image_instance_buffer,
             image_instance_capacity,
             browser_textures: HashMap::new(),
+            vertical_label_textures: HashMap::new(),
             font_system,
             swash_cache,
             _glyphon_cache: glyphon_cache,
@@ -675,7 +693,7 @@ impl Renderer {
         }
 
         let mut rects: Vec<RectInstance> = Vec::with_capacity(2048);
-        let mut image_draws: Vec<(PaneId, ImageInstance)> = Vec::new();
+        let mut image_draws: Vec<(ImageDrawKey, ImageInstance)> = Vec::new();
 
         // サイドバー背景・境界線
         self.push_rect(&mut rects, layout.sidebar_rect, [0.07, 0.08, 0.10, 1.0]);
@@ -713,11 +731,14 @@ impl Renderer {
             &mut rects,
         );
         let main_res = self.build_main_panes(
+            &workspace.slots[active_idx],
             &active_pane_rects,
             focused_pane_id,
             scale_factor,
+            now,
             overlays,
             &mut rects,
+            &mut image_draws,
         );
         let footer_columns = self.build_footer(
             &workspace.slots[active_idx],
@@ -940,8 +961,16 @@ impl Renderer {
                 pass.set_pipeline(&self.image_pipeline);
                 pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.image_instance_buffer.slice(..));
-                for (idx, (pid, _)) in image_draws.iter().enumerate() {
-                    if let Some((_, bg, _, _)) = self.browser_textures.get(pid) {
+                for (idx, (key, _)) in image_draws.iter().enumerate() {
+                    let bg = match key {
+                        ImageDrawKey::Browser(pid) => {
+                            self.browser_textures.get(pid).map(|(_, bg, _, _)| bg)
+                        }
+                        ImageDrawKey::VerticalLabel(pid) => {
+                            self.vertical_label_textures.get(pid).map(|c| &c.bind_group)
+                        }
+                    };
+                    if let Some(bg) = bg {
                         pass.set_bind_group(1, bg, &[]);
                         let i = idx as u32;
                         pass.draw(0..6, i..(i + 1));

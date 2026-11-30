@@ -650,6 +650,38 @@ impl TentApp {
                     self.apply_focused_pane_font_size(None);
                 }
             }
+            AppShortcut::ToggleMinimizePane => {
+                if let Some(ws) = self.workspace.as_mut()
+                    && ws.toggle_minimize_active_pane()
+                {
+                    let focused_browser_id = ws.focused_browser().map(|b| b.id);
+                    self.selection = None;
+                    self.sync_browsers();
+                    if let Some(bid) = focused_browser_id {
+                        self.browsers.focus_webview(bid);
+                    } else {
+                        self.focus_terminal_view();
+                    }
+                    self.save_state();
+                    self.request_redraw_now();
+                }
+            }
+            AppShortcut::ToggleMinimizeAllPanes => {
+                if let Some(ws) = self.workspace.as_mut()
+                    && ws.toggle_minimize_all_active_panes()
+                {
+                    let focused_browser_id = ws.focused_browser().map(|b| b.id);
+                    self.selection = None;
+                    self.sync_browsers();
+                    if let Some(bid) = focused_browser_id {
+                        self.browsers.focus_webview(bid);
+                    } else {
+                        self.focus_terminal_view();
+                    }
+                    self.save_state();
+                    self.request_redraw_now();
+                }
+            }
         }
     }
 }

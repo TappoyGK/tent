@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::browser::BrowserPaneMeta;
@@ -170,15 +171,34 @@ impl PaneNode {
         }
     }
 
-    pub fn to_saved_tree(&self) -> SavedPaneTree {
+    pub fn collect_pane_ids(&self, out: &mut Vec<PaneId>) {
+        match self {
+            PaneNode::Leaf(p) => out.push(p.id()),
+            PaneNode::Split { first, second, .. } => {
+                first.collect_pane_ids(out);
+                second.collect_pane_ids(out);
+            }
+        }
+    }
+
+    pub fn pane_count(&self) -> usize {
+        match self {
+            PaneNode::Leaf(_) => 1,
+            PaneNode::Split { first, second, .. } => first.pane_count() + second.pane_count(),
+        }
+    }
+
+    pub fn to_saved_tree_with_minimized(&self, minimized: &HashSet<PaneId>) -> SavedPaneTree {
         match self {
             PaneNode::Leaf(Pane::Terminal(p)) => SavedPaneTree::Leaf {
                 pane_id: p.id,
                 cwd: p.cwd.clone(),
+                minimized: minimized.contains(&p.id),
             },
             PaneNode::Leaf(Pane::Browser(b)) => SavedPaneTree::Browser {
                 pane_id: b.id,
                 url: b.url.clone(),
+                minimized: minimized.contains(&b.id),
             },
             PaneNode::Split {
                 axis,
@@ -188,14 +208,119 @@ impl PaneNode {
             } => SavedPaneTree::Split {
                 axis: *axis,
                 ratio: *ratio,
-                first: Box::new(first.to_saved_tree()),
-                second: Box::new(second.to_saved_tree()),
+                first: Box::new(first.to_saved_tree_with_minimized(minimized)),
+                second: Box::new(second.to_saved_tree_with_minimized(minimized)),
             },
         }
     }
 
+    #[cfg(test)]
+    pub fn to_saved_tree(&self) -> SavedPaneTree {
+        self.to_saved_tree_with_minimized(&HashSet::new())
+    }
+
+    /// このサブツリー内の全ペインが現在折りたたみ表示状態（最小化ONかつ非フォーカス）か
+    pub fn is_all_collapsed(
+        &self,
+        focused_id: Option<PaneId>,
+        minimized: &HashSet<PaneId>,
+    ) -> bool {
+        match self {
+            PaneNode::Leaf(p) => minimized.contains(&p.id()) && focused_id != Some(p.id()),
+            PaneNode::Split { first, second, .. } => {
+                first.is_all_collapsed(focused_id, minimized)
+                    && second.is_all_collapsed(focused_id, minimized)
+            }
+        }
+    }
+
+    /// すべて折りたたまれたサブツリーが指定軸上で必要とするバー幅・高さ
+    fn collapsed_span(&self, axis: SplitAxis, gap: f32, bar_size: f32) -> f32 {
+        match self {
+            PaneNode::Leaf(_) => bar_size,
+            PaneNode::Split {
+                axis: child_axis,
+                first,
+                second,
+                ..
+            } => {
+                let s1 = first.collapsed_span(axis, gap, bar_size);
+                let s2 = second.collapsed_span(axis, gap, bar_size);
+                if *child_axis == axis {
+                    s1 + gap + s2
+                } else {
+                    s1.max(s2)
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn split_child_rects(
+        axis: SplitAxis,
+        ratio: f32,
+        first: &PaneNode,
+        second: &PaneNode,
+        area: Rect,
+        gap: f32,
+        bar_size: f32,
+        focused_id: Option<PaneId>,
+        minimized: &HashSet<PaneId>,
+    ) -> (Rect, Rect, bool) {
+        let c1 = !minimized.is_empty() && first.is_all_collapsed(focused_id, minimized);
+        let c2 = !minimized.is_empty() && second.is_all_collapsed(focused_id, minimized);
+        let avail = match axis {
+            SplitAxis::Vertical => (area.w - gap).max(2.0),
+            SplitAxis::Horizontal => (area.h - gap).max(2.0),
+        };
+        let size1 = if c1 && !c2 {
+            first
+                .collapsed_span(axis, gap, bar_size)
+                .min(avail * 0.5)
+                .max(1.0)
+        } else if !c1 && c2 {
+            let size2 = second
+                .collapsed_span(axis, gap, bar_size)
+                .min(avail * 0.5)
+                .max(1.0);
+            (avail - size2).max(1.0)
+        } else if c1 && c2 {
+            let s1 = first.collapsed_span(axis, gap, bar_size);
+            let s2 = second.collapsed_span(axis, gap, bar_size);
+            (avail * (s1 / (s1 + s2).max(1.0))).max(1.0)
+        } else {
+            (avail * ratio).max(1.0)
+        };
+        let size2 = (avail - size1).max(1.0);
+        let (r1, r2) = match axis {
+            SplitAxis::Vertical => (
+                Rect::new(area.x, area.y, size1, area.h),
+                Rect::new(area.x + size1 + gap, area.y, size2, area.h),
+            ),
+            SplitAxis::Horizontal => (
+                Rect::new(area.x, area.y, area.w, size1),
+                Rect::new(area.x, area.y + size1 + gap, area.w, size2),
+            ),
+        };
+        (r1, r2, c1 || c2)
+    }
+
     /// 指定領域を分割木に従って再帰的に割り当て、各ペインの矩形リストを返す
+    #[cfg(test)]
     pub fn compute_rects(&self, area: Rect, gap: f32, out: &mut Vec<(PaneId, Rect)>) {
+        self.compute_rects_with_collapsed(area, gap, 26.0, None, &HashSet::new(), out);
+    }
+
+    /// 最小化ペイン（非フォーカス時は細いバーに縮める）を考慮して各ペインの矩形リストを返す
+    pub fn compute_rects_with_collapsed(
+        &self,
+        area: Rect,
+        gap: f32,
+        bar_size: f32,
+        focused_id: Option<PaneId>,
+        minimized: &HashSet<PaneId>,
+        out: &mut Vec<(PaneId, Rect)>,
+    ) {
         match self {
             PaneNode::Leaf(p) => out.push((p.id(), area)),
             PaneNode::Split {
@@ -204,33 +329,17 @@ impl PaneNode {
                 first,
                 second,
             } => {
-                let (r1, r2) = match axis {
-                    SplitAxis::Vertical => {
-                        let avail = (area.w - gap).max(2.0);
-                        let w1 = (avail * *ratio).max(1.0);
-                        let w2 = (avail - w1).max(1.0);
-                        (
-                            Rect::new(area.x, area.y, w1, area.h),
-                            Rect::new(area.x + w1 + gap, area.y, w2, area.h),
-                        )
-                    }
-                    SplitAxis::Horizontal => {
-                        let avail = (area.h - gap).max(2.0);
-                        let h1 = (avail * *ratio).max(1.0);
-                        let h2 = (avail - h1).max(1.0);
-                        (
-                            Rect::new(area.x, area.y, area.w, h1),
-                            Rect::new(area.x, area.y + h1 + gap, area.w, h2),
-                        )
-                    }
-                };
-                first.compute_rects(r1, gap, out);
-                second.compute_rects(r2, gap, out);
+                let (r1, r2, _) = Self::split_child_rects(
+                    *axis, *ratio, first, second, area, gap, bar_size, focused_id, minimized,
+                );
+                first.compute_rects_with_collapsed(r1, gap, bar_size, focused_id, minimized, out);
+                second.compute_rects_with_collapsed(r2, gap, bar_size, focused_id, minimized, out);
             }
         }
     }
 
     /// 指定座標 `(px, py)` が分割境界線（幅 `hit_half_thickness * 2`）上にあれば該当境界情報を返す
+    #[cfg(test)]
     pub fn hit_test_divider(
         &self,
         area: Rect,
@@ -239,14 +348,52 @@ impl PaneNode {
         px: f32,
         py: f32,
     ) -> Option<SplitDivider> {
-        let mut path = Vec::new();
-        self.hit_test_divider_inner(area, gap, hit_half_thickness, px, py, &mut path)
+        self.hit_test_divider_with_collapsed(
+            area,
+            gap,
+            26.0,
+            None,
+            &HashSet::new(),
+            hit_half_thickness,
+            px,
+            py,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn hit_test_divider_with_collapsed(
+        &self,
+        area: Rect,
+        gap: f32,
+        bar_size: f32,
+        focused_id: Option<PaneId>,
+        minimized: &HashSet<PaneId>,
+        hit_half_thickness: f32,
+        px: f32,
+        py: f32,
+    ) -> Option<SplitDivider> {
+        let mut path = Vec::new();
+        self.hit_test_divider_inner(
+            area,
+            gap,
+            bar_size,
+            focused_id,
+            minimized,
+            hit_half_thickness,
+            px,
+            py,
+            &mut path,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn hit_test_divider_inner(
         &self,
         area: Rect,
         gap: f32,
+        bar_size: f32,
+        focused_id: Option<PaneId>,
+        minimized: &HashSet<PaneId>,
         hit_half_thickness: f32,
         px: f32,
         py: f32,
@@ -263,32 +410,21 @@ impl PaneNode {
         };
 
         let half = hit_half_thickness.max(gap * 0.5);
-        let (r1, r2, hit_rect) = match axis {
+        let (r1, r2, has_collapsed_side) = Self::split_child_rects(
+            *axis, *ratio, first, second, area, gap, bar_size, focused_id, minimized,
+        );
+        let hit_rect = match axis {
             SplitAxis::Vertical => {
-                let avail = (area.w - gap).max(2.0);
-                let w1 = (avail * *ratio).max(1.0);
-                let w2 = (avail - w1).max(1.0);
-                let center_x = area.x + w1 + gap * 0.5;
-                (
-                    Rect::new(area.x, area.y, w1, area.h),
-                    Rect::new(area.x + w1 + gap, area.y, w2, area.h),
-                    Rect::new(center_x - half, area.y, half * 2.0, area.h),
-                )
+                let center_x = area.x + r1.w + gap * 0.5;
+                Rect::new(center_x - half, area.y, half * 2.0, area.h)
             }
             SplitAxis::Horizontal => {
-                let avail = (area.h - gap).max(2.0);
-                let h1 = (avail * *ratio).max(1.0);
-                let h2 = (avail - h1).max(1.0);
-                let center_y = area.y + h1 + gap * 0.5;
-                (
-                    Rect::new(area.x, area.y, area.w, h1),
-                    Rect::new(area.x, area.y + h1 + gap, area.w, h2),
-                    Rect::new(area.x, center_y - half, area.w, half * 2.0),
-                )
+                let center_y = area.y + r1.h + gap * 0.5;
+                Rect::new(area.x, center_y - half, area.w, half * 2.0)
             }
         };
 
-        if hit_rect.contains(px, py) {
+        if !has_collapsed_side && hit_rect.contains(px, py) {
             return Some(SplitDivider {
                 path: path.clone(),
                 axis: *axis,
@@ -297,14 +433,33 @@ impl PaneNode {
         }
 
         path.push(false);
-        if let Some(found) = first.hit_test_divider_inner(r1, gap, hit_half_thickness, px, py, path)
-        {
+        if let Some(found) = first.hit_test_divider_inner(
+            r1,
+            gap,
+            bar_size,
+            focused_id,
+            minimized,
+            hit_half_thickness,
+            px,
+            py,
+            path,
+        ) {
             return Some(found);
         }
         path.pop();
 
         path.push(true);
-        let found = second.hit_test_divider_inner(r2, gap, hit_half_thickness, px, py, path);
+        let found = second.hit_test_divider_inner(
+            r2,
+            gap,
+            bar_size,
+            focused_id,
+            minimized,
+            hit_half_thickness,
+            px,
+            py,
+            path,
+        );
         path.pop();
         found
     }

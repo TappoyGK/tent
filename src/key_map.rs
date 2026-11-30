@@ -24,22 +24,24 @@ pub enum AppShortcut {
     SplitHorizontal, // Cmd+Shift+D (上下分割: iTerm2互換)
     ClosePane,       // Cmd+W
     FocusPane(FocusDir),
-    ResizePane(FocusDir), // Cmd+Ctrl+Arrow (分割ペイン境界リサイズ)
-    ToggleBrowser,        // Cmd+B (スロットのターミナル⇔ブラウザ切替)
-    SplitBrowser,         // Cmd+Shift+B (ブラウザペインを左右分割で追加)
-    FocusUrlBar,          // Cmd+L (URLバーにフォーカス)
-    ReloadBrowser,        // Cmd+R (ブラウザ再読み込み)
-    BrowserBack,          // Cmd+Left / スワイプ戻る
-    BrowserForward,       // Cmd+Right / スワイプ進む
-    RestartApp,           // Cmd+Opt+R (TenT 本体再起動)
-    ToggleHelp,           // Cmd+/ / Cmd+? (ショートカットヘルプ)
-    Copy,                 // Cmd+C
-    Paste,                // Cmd+V
-    ClearScreen,          // Cmd+K (画面・スクロールバッククリア)
-    Find,                 // Cmd+F (ペイン内検索)
-    FontSizeIncrease,     // Cmd++ / Cmd+= (フォントサイズ拡大)
-    FontSizeDecrease,     // Cmd+- (フォントサイズ縮小)
-    FontSizeReset,        // Cmd+Shift+0 / Cmd+Opt+0 (フォントサイズ初期化)
+    ResizePane(FocusDir),   // Cmd+Ctrl+Arrow (分割ペイン境界リサイズ)
+    ToggleBrowser,          // Cmd+B (スロットのターミナル⇔ブラウザ切替)
+    SplitBrowser,           // Cmd+Shift+B (ブラウザペインを左右分割で追加)
+    FocusUrlBar,            // Cmd+L (URLバーにフォーカス)
+    ReloadBrowser,          // Cmd+R (ブラウザ再読み込み)
+    BrowserBack,            // Cmd+Left / スワイプ戻る
+    BrowserForward,         // Cmd+Right / スワイプ進む
+    RestartApp,             // Cmd+Opt+R (TenT 本体再起動)
+    ToggleHelp,             // Cmd+/ / Cmd+? (ショートカットヘルプ)
+    Copy,                   // Cmd+C
+    Paste,                  // Cmd+V
+    ClearScreen,            // Cmd+K (画面・スクロールバッククリア)
+    Find,                   // Cmd+F (ペイン内検索)
+    FontSizeIncrease,       // Cmd++ / Cmd+= (フォントサイズ拡大)
+    FontSizeDecrease,       // Cmd+- (フォントサイズ縮小)
+    FontSizeReset,          // Cmd+Shift+0 / Cmd+Opt+0 (フォントサイズ初期化)
+    ToggleMinimizePane,     // Cmd+O (フォーカス中ペインの最小化トグル)
+    ToggleMinimizeAllPanes, // Cmd+Shift+O (スロット内全ペインの最小化一括トグル)
 }
 
 /// Cmd+1..9/0、Cmd+Opt+1/2、Cmd+\、iTerm2互換ペイン操作、ブラウザ操作、Cmd+C/V を判定する
@@ -75,6 +77,7 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         return match code {
             KeyCode::KeyD => Some(AppShortcut::SplitHorizontal),
             KeyCode::KeyB => Some(AppShortcut::SplitBrowser),
+            KeyCode::KeyO => Some(AppShortcut::ToggleMinimizeAllPanes),
             KeyCode::Slash => Some(AppShortcut::ToggleHelp),
             KeyCode::Digit0 => Some(AppShortcut::FontSizeReset),
             _ => None,
@@ -135,6 +138,7 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         KeyCode::KeyV => Some(AppShortcut::Paste),
         KeyCode::KeyK => Some(AppShortcut::ClearScreen),
         KeyCode::KeyF => Some(AppShortcut::Find),
+        KeyCode::KeyO => Some(AppShortcut::ToggleMinimizePane),
         _ => None,
     }
 }

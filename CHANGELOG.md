@@ -3,6 +3,11 @@
 このプロジェクトの主な変更履歴を記録します。  
 フォーマットは [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に準拠し、バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
+## [0.3.1] - Unreleased
+
+### Added
+- 分割ペインの最小化（オートハイド折りたたみ）機能を追加（`Cmd+O` で個別トグル、`Cmd+Shift+O` でスロット内全ペイン一括トグル。左右分割は細い縦バー、上下分割は細い横バーへ縮み、クリックまたはキーボード移動でフォーカスが当たると復元・外れると再折りたたみ）
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

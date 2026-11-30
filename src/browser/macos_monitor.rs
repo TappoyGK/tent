@@ -375,10 +375,11 @@ pub fn current_macos_modifiers() -> ModifiersState {
 fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option<AppShortcut> {
     if shift && !opt {
         return match key_code {
-            0x02 => Some(AppShortcut::SplitHorizontal), // D
-            0x0B => Some(AppShortcut::SplitBrowser),    // B
-            0x2C => Some(AppShortcut::ToggleHelp),      // ? (Shift+/)
-            0x1D => Some(AppShortcut::FontSizeReset),   // Shift+0
+            0x02 => Some(AppShortcut::SplitHorizontal),        // D
+            0x0B => Some(AppShortcut::SplitBrowser),           // B
+            0x1F => Some(AppShortcut::ToggleMinimizeAllPanes), // O
+            0x2C => Some(AppShortcut::ToggleHelp),             // ? (Shift+/)
+            0x1D => Some(AppShortcut::FontSizeReset),          // Shift+0
             _ => None,
         };
     }
@@ -421,6 +422,7 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
         0x21 => Some(AppShortcut::FocusPane(FocusDir::Prev)), // [
         0x1E => Some(AppShortcut::FocusPane(FocusDir::Next)), // ]
         0x03 => Some(AppShortcut::Find),                      // F
+        0x1F => Some(AppShortcut::ToggleMinimizePane),        // O
         0x45 => Some(AppShortcut::FontSizeIncrease),          // Numpad +
         0x4E => Some(AppShortcut::FontSizeDecrease),          // Numpad -
         _ => None,

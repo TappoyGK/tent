@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -18,6 +19,7 @@ pub struct Slot {
     pub view_mode: SlotViewMode,
     pub browser_root: Option<PaneNode>,
     pub browser_focused_pane: Option<PaneId>,
+    pub minimized_panes: HashSet<PaneId>,
 }
 
 impl Slot {
@@ -223,17 +225,60 @@ impl Slot {
             .unwrap_or_default()
     }
 
+    pub fn active_tree_ref(&self) -> Option<&PaneNode> {
+        match self.view_mode {
+            SlotViewMode::Panes => self.root.as_ref(),
+            SlotViewMode::Browser => self.browser_root.as_ref(),
+        }
+    }
+
+    pub fn is_pane_minimized(&self, id: PaneId) -> bool {
+        self.minimized_panes.contains(&id)
+    }
+
+    /// 現在フォーカス中のペインが最小化（オートハイド一時展開中）か
+    pub fn is_focused_pane_minimized(&self) -> bool {
+        self.active_focused_pane()
+            .is_some_and(|id| self.minimized_panes.contains(&id))
+    }
+
+    /// ペインが現在折りたたまれたバーとして表示されているか（最小化ONかつ非フォーカス）
+    pub fn is_pane_collapsed(&self, id: PaneId) -> bool {
+        self.minimized_panes.contains(&id) && self.active_focused_pane() != Some(id)
+    }
+
+    /// 分割ギャップに応じた折りたたみバー幅・高さ（メイン領域で ~27pt、サイドバー縮小図で ~7pt）
+    pub fn collapsed_bar_size(gap: f32) -> f32 {
+        (gap * 4.5).max(4.0)
+    }
+
     pub fn compute_pane_rects(&self, area: Rect, gap: f32) -> Vec<(PaneId, Rect)> {
         let mut out = Vec::new();
+        let bar_size = Self::collapsed_bar_size(gap);
+        let focused = self.active_focused_pane();
         match self.view_mode {
             SlotViewMode::Panes => {
                 if let Some(root) = &self.root {
-                    root.compute_rects(area, gap, &mut out);
+                    root.compute_rects_with_collapsed(
+                        area,
+                        gap,
+                        bar_size,
+                        focused,
+                        &self.minimized_panes,
+                        &mut out,
+                    );
                 }
             }
             SlotViewMode::Browser => {
                 if let Some(broot) = &self.browser_root {
-                    broot.compute_rects(area, gap, &mut out);
+                    broot.compute_rects_with_collapsed(
+                        area,
+                        gap,
+                        bar_size,
+                        focused,
+                        &self.minimized_panes,
+                        &mut out,
+                    );
                 }
             }
         }
@@ -242,11 +287,27 @@ impl Slot {
 
     pub fn resize_to_area(&mut self, area: Rect, gap: f32, cell_w: f32, cell_h: f32) {
         let mut rects = Vec::new();
+        let bar_size = Self::collapsed_bar_size(gap);
+        let focused = self
+            .focused_pane
+            .or_else(|| self.root.as_ref().map(PaneNode::first_pane_id));
         if let Some(root) = &self.root {
-            root.compute_rects(area, gap, &mut rects);
+            root.compute_rects_with_collapsed(
+                area,
+                gap,
+                bar_size,
+                focused,
+                &self.minimized_panes,
+                &mut rects,
+            );
         }
+        let minimized = &self.minimized_panes;
         if let Some(root) = &mut self.root {
             for (pid, rect) in rects {
+                // 折りたたみ中のターミナルペインは極小幅へリサイズせず前回の展開時サイズを維持する
+                if minimized.contains(&pid) && focused != Some(pid) {
+                    continue;
+                }
                 if let Some(pane) = root.terminal_pane_mut(pid) {
                     let (cw, ch) = pane.custom_cell_size.unwrap_or((cell_w, cell_h));
                     let cols = (rect.w / cw).floor().max(10.0) as u16;
@@ -267,9 +328,12 @@ impl Slot {
         let tree = self
             .root
             .as_ref()
-            .map(PaneNode::to_saved_tree)
+            .map(|r| r.to_saved_tree_with_minimized(&self.minimized_panes))
             .or_else(|| self.saved_tree.clone());
-        let browser_tree = self.browser_root.as_ref().map(PaneNode::to_saved_tree);
+        let browser_tree = self
+            .browser_root
+            .as_ref()
+            .map(|r| r.to_saved_tree_with_minimized(&self.minimized_panes));
         let browser_url = self.browser_root.as_ref().and_then(|br| {
             let id = self
                 .browser_focused_pane

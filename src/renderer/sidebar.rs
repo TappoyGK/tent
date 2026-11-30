@@ -4,10 +4,9 @@ use glyphon::{Attrs, Buffer, Color, Family, Metrics, Shaping, TextArea, Weight};
 
 use crate::layout::{AppLayout, Rect};
 use crate::slot::{NUM_SLOTS, Pane, Slot, SlotViewMode, Workspace};
-use crate::terminal_pane::PaneId;
 
 use super::primitives::{ImageInstance, RectInstance, safe_bounds};
-use super::{CardHeaderCacheKey, RenderOverlays, Renderer};
+use super::{CardHeaderCacheKey, ImageDrawKey, RenderOverlays, Renderer};
 
 impl Renderer {
     #[allow(clippy::too_many_arguments)]
@@ -20,7 +19,7 @@ impl Renderer {
         now: Instant,
         overlays: &RenderOverlays<'_>,
         rects: &mut Vec<RectInstance>,
-        image_draws: &mut Vec<(PaneId, ImageInstance)>,
+        image_draws: &mut Vec<(ImageDrawKey, ImageInstance)>,
     ) -> f32 {
         // 右サイドバーの列トグルボタン＋10スロット描画
         let card_font_size = (11.0 * scale_factor).round().max(9.0);
@@ -205,7 +204,7 @@ impl Renderer {
                     for (bid, mrect) in mini_rects {
                         if self.browser_textures.contains_key(&bid) {
                             image_draws.push((
-                                bid,
+                                ImageDrawKey::Browser(bid),
                                 ImageInstance {
                                     pos: [mrect.x, mrect.y],
                                     size: [mrect.w, mrect.h],
@@ -240,7 +239,7 @@ impl Renderer {
                             // 分割内のブラウザペインプレビュー
                             if self.browser_textures.contains_key(&pid) {
                                 image_draws.push((
-                                    pid,
+                                    ImageDrawKey::Browser(pid),
                                     ImageInstance {
                                         pos: [mrect.x, mrect.y],
                                         size: [mrect.w, mrect.h],
