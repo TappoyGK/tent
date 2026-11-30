@@ -478,13 +478,14 @@ fn handle_client_connection(mut reader_stream: UnixStream, state: Arc<Mutex<Daem
                 {
                     dp.cols = cols;
                     dp.rows = rows;
-                    let _ = dp.terminal.resize(cols, rows, 0, 0);
+                    // 子プロセス（TUI 等）への SIGWINCH 到達を最速化するため PTY リサイズを先に実行する
                     let _ = dp.pty_master.resize(PtySize {
                         rows,
                         cols,
                         pixel_width: 0,
                         pixel_height: 0,
                     });
+                    let _ = dp.terminal.resize(cols, rows, 0, 0);
                 }
             }
             ClientMsg::Kill { pane_id } => {

@@ -31,7 +31,6 @@ pub(crate) struct DividerDragState {
     pub(crate) path: Vec<bool>,
     pub(crate) axis: crate::slot::SplitAxis,
     pub(crate) parent_rect: Rect,
-    pub(crate) last_pty_resize: Instant,
 }
 
 pub(crate) struct SelectionState {

@@ -19,6 +19,46 @@ pub(super) struct MainPaneBuildResult {
     pub ime_wide_pad_x: f32,
     pub collapsed_ids: HashSet<PaneId>,
     pub collapsed_labels: Vec<(f32, f32, Rect, Buffer)>,
+    pub overlay_pane: Option<(PaneId, Rect)>,
+}
+
+/// オーバーレイ一時展開ペインの下に隠れる部分をクリップ境界から除外する
+fn subtract_overlay_from_rect(rect: Rect, ov: Rect) -> Option<Rect> {
+    if rect.right() <= ov.x
+        || rect.x >= ov.right()
+        || rect.bottom() <= ov.y
+        || rect.y >= ov.bottom()
+    {
+        return Some(rect);
+    }
+    let mut x0 = rect.x;
+    let mut y0 = rect.y;
+    let mut x1 = rect.right();
+    let mut y1 = rect.bottom();
+    let full_v = ov.y <= y0 + 1.0 && ov.bottom() >= y1 - 1.0;
+    let full_h = ov.x <= x0 + 1.0 && ov.right() >= x1 - 1.0;
+    if full_v {
+        if ov.x <= x0 + 1.0 && ov.right() < x1 {
+            x0 = ov.right();
+        } else if ov.right() >= x1 - 1.0 && ov.x > x0 {
+            x1 = ov.x;
+        } else if ov.x <= x0 + 1.0 && ov.right() >= x1 - 1.0 {
+            return None;
+        }
+    } else if full_h {
+        if ov.y <= y0 + 1.0 && ov.bottom() < y1 {
+            y0 = ov.bottom();
+        } else if ov.bottom() >= y1 - 1.0 && ov.y > y0 {
+            y1 = ov.y;
+        } else if ov.y <= y0 + 1.0 && ov.bottom() >= y1 - 1.0 {
+            return None;
+        }
+    }
+    if x1 > x0 + 0.5 && y1 > y0 + 0.5 {
+        Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
+    } else {
+        None
+    }
 }
 
 fn clip_rect_instances(rects: &mut Vec<RectInstance>, start: usize, bounds: Rect) {
@@ -182,11 +222,27 @@ impl Renderer {
         let mut ime_wide_pad_x: f32 = 0.0;
         let mut collapsed_ids: HashSet<PaneId> = HashSet::new();
         let mut collapsed_labels: Vec<(f32, f32, Rect, Buffer)> = Vec::new();
+        let overlay_id = active_slot.overlay_pane_id();
+        let mut overlay_pane: Option<(PaneId, Rect)> = None;
         let multi_pane = active_pane_rects.len() > 1;
 
         for &(pid, prect) in active_pane_rects {
             let is_focused = focused_pane_id == Some(pid);
             let is_minimized = active_slot.is_pane_minimized(pid);
+            if overlay_id == Some(pid) {
+                overlay_pane = Some((pid, prect));
+                let shadow_pad = 6.0 * scale_factor;
+                self.push_rect(
+                    rects,
+                    Rect::new(
+                        prect.x - shadow_pad,
+                        prect.y - shadow_pad,
+                        prect.w + shadow_pad * 2.0,
+                        prect.h + shadow_pad * 2.0,
+                    ),
+                    [0.02, 0.03, 0.05, 0.65],
+                );
+            }
             if active_slot.is_pane_collapsed(pid) {
                 collapsed_ids.insert(pid);
                 self.push_rect(rects, prect, [0.11, 0.13, 0.18, 1.0]);
@@ -507,6 +563,7 @@ impl Renderer {
             ime_wide_pad_x,
             collapsed_ids,
             collapsed_labels,
+            overlay_pane,
         }
     }
 }
@@ -531,9 +588,23 @@ pub(super) fn push_main_pane_text_areas<'a>(
         let Some(cached) = pane_cache.get(&pid) else {
             continue;
         };
+        let visible_rect = match main_res.overlay_pane {
+            Some((ov_id, ov_rect)) if ov_id != pid => {
+                let Some(clipped) = subtract_overlay_from_rect(prect, ov_rect) else {
+                    continue;
+                };
+                clipped
+            }
+            _ => prect,
+        };
         let (cell_w, cell_h) = (cached.cell_w, cached.cell_h);
         let wide_pad_x = ((cell_w * 2.0 - cached.font_size_px) * 0.5).max(0.0);
-        let pane_bounds = safe_bounds(prect.x, prect.y, prect.right(), prect.bottom());
+        let pane_bounds = safe_bounds(
+            visible_rect.x,
+            visible_rect.y,
+            visible_rect.right(),
+            visible_rect.bottom(),
+        );
 
         for (row_i, row_spans) in cached.row_spans.iter().enumerate() {
             let top = prect.y + (row_i as f32) * cell_h;

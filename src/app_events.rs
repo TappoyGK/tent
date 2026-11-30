@@ -50,23 +50,17 @@ impl TentApp {
                 let py = position.y as f32;
                 self.cursor_pos = (px, py);
 
-                // 分割ペイン境界線のドラッグリサイズ中
-                if let Some(drag) = self.divider_drag.as_mut() {
+                // 分割ペイン境界線のドラッグリサイズ中（ドラッグ中は PTY へ SIGWINCH を送らず離した時に 1 回だけ送る）
+                if let Some(drag) = self.divider_drag.as_ref() {
                     let path = drag.path.clone();
                     let axis = drag.axis;
                     let parent_rect = drag.parent_rect;
-                    let now = Instant::now();
-                    let sync_pty = now.duration_since(drag.last_pty_resize)
-                        >= std::time::Duration::from_millis(50);
-                    if sync_pty {
-                        drag.last_pty_resize = now;
-                    }
                     let gap = self.pane_gap();
                     let ratio = ratio_from_pointer(axis, parent_rect, gap, px, py);
                     let changed = self
                         .workspace
                         .as_mut()
-                        .is_some_and(|ws| ws.set_active_split_ratio(&path, ratio, sync_pty));
+                        .is_some_and(|ws| ws.set_active_split_ratio(&path, ratio, false));
                     if changed {
                         self.sync_browsers();
                         self.request_redraw_now();
@@ -368,7 +362,6 @@ impl TentApp {
                                 path: div.path,
                                 axis: div.axis,
                                 parent_rect: div.parent_rect,
-                                last_pty_resize: Instant::now(),
                             });
                             self.hovered_divider = Some(div.axis);
                             self.update_cursor_icon();

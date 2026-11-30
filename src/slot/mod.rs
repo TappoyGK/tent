@@ -180,8 +180,27 @@ impl Workspace {
         };
         if let Some(root) = active_root {
             let rects = slot.compute_pane_rects(self.main_area, self.pane_gap);
+            // ターミナルのオーバーレイ一時展開中は、重なる背後の WKWebView を一時退避して前面被りを防ぐ
+            let terminal_overlay_rect = slot.overlay_pane_id().and_then(|ov_id| {
+                let is_term = root.pane(ov_id).and_then(Pane::as_terminal).is_some();
+                if is_term {
+                    rects
+                        .iter()
+                        .find_map(|(id, r)| (*id == ov_id).then_some(*r))
+                } else {
+                    None
+                }
+            });
             for (pid, rect) in rects {
                 if slot.is_pane_collapsed(pid) {
+                    continue;
+                }
+                if let Some(ov) = terminal_overlay_rect
+                    && rect.x < ov.right()
+                    && rect.right() > ov.x
+                    && rect.y < ov.bottom()
+                    && rect.bottom() > ov.y
+                {
                     continue;
                 }
                 if let Some(b) = root.pane(pid).and_then(Pane::as_browser) {
@@ -598,7 +617,7 @@ impl Workspace {
     pub fn pane_at(&self, px: f32, py: f32) -> Option<(PaneId, Rect)> {
         let slot = &self.slots[self.active_slot];
         let rects = slot.compute_pane_rects(self.main_area, self.pane_gap);
-        for (id, rect) in rects {
+        for (id, rect) in rects.into_iter().rev() {
             if rect.contains(px, py) {
                 return Some((id, rect));
             }
@@ -617,7 +636,7 @@ impl Workspace {
         let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
         let slot = &mut self.slots[self.active_slot];
         let rects = slot.compute_pane_rects(area, gap);
-        for (id, rect) in rects {
+        for (id, rect) in rects.into_iter().rev() {
             if rect.contains(px, py) {
                 let prev = slot.active_focused_pane();
                 match slot.view_mode {
