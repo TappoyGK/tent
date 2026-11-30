@@ -181,6 +181,36 @@ impl Slot {
         waiting
     }
 
+    pub fn has_pending_feedback(&self) -> bool {
+        let mut found = false;
+        if let Some(root) = &self.root {
+            root.for_each_terminal(&mut |p| {
+                if p.last_attention_snapshot.is_some() {
+                    found = true;
+                }
+            });
+        }
+        found
+    }
+
+    /// スロット内の最新（最後に発火した）未判定フィードバック用スナップショットを取り出し、全ペインの未判定状態をクリアする
+    pub fn take_pending_feedback(&mut self) -> Option<crate::status_feedback::AttentionSnapshot> {
+        let mut latest: Option<crate::status_feedback::AttentionSnapshot> = None;
+        if let Some(root) = &mut self.root {
+            root.for_each_terminal_mut(&mut |p| {
+                if let Some(snap) = p.last_attention_snapshot.take() {
+                    let replace = latest
+                        .as_ref()
+                        .is_none_or(|cur| snap.triggered_at_unix >= cur.triggered_at_unix);
+                    if replace {
+                        latest = Some(snap);
+                    }
+                }
+            });
+        }
+        latest
+    }
+
     pub fn clear_attention(&mut self) {
         if let Some(root) = &mut self.root {
             root.for_each_terminal_mut(&mut |p| {

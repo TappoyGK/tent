@@ -24,24 +24,26 @@ pub enum AppShortcut {
     SplitHorizontal, // Cmd+Shift+D (上下分割: iTerm2互換)
     ClosePane,       // Cmd+W
     FocusPane(FocusDir),
-    ResizePane(FocusDir),   // Cmd+Ctrl+Arrow (分割ペイン境界リサイズ)
-    ToggleBrowser,          // Cmd+B (スロットのターミナル⇔ブラウザ切替)
-    SplitBrowser,           // Cmd+Shift+B (ブラウザペインを左右分割で追加)
-    FocusUrlBar,            // Cmd+L (URLバーにフォーカス)
-    ReloadBrowser,          // Cmd+R (ブラウザ再読み込み)
-    BrowserBack,            // Cmd+Left / スワイプ戻る
-    BrowserForward,         // Cmd+Right / スワイプ進む
-    RestartApp,             // Cmd+Opt+R (TenT 本体再起動)
-    ToggleHelp,             // Cmd+/ / Cmd+? (ショートカットヘルプ)
-    Copy,                   // Cmd+C
-    Paste,                  // Cmd+V
-    ClearScreen,            // Cmd+K (画面・スクロールバッククリア)
-    Find,                   // Cmd+F (ペイン内検索)
-    FontSizeIncrease,       // Cmd++ / Cmd+= (フォントサイズ拡大)
-    FontSizeDecrease,       // Cmd+- (フォントサイズ縮小)
-    FontSizeReset,          // Cmd+Shift+0 / Cmd+Opt+0 (フォントサイズ初期化)
-    ToggleMinimizePane,     // Cmd+O (フォーカス中ペインの最小化トグル)
-    ToggleMinimizeAllPanes, // Cmd+Shift+O (スロット内全ペインの最小化一括トグル)
+    ResizePane(FocusDir),        // Cmd+Ctrl+Arrow (分割ペイン境界リサイズ)
+    ToggleBrowser,               // Cmd+B (スロットのターミナル⇔ブラウザ切替)
+    SplitBrowser,                // Cmd+Shift+B (ブラウザペインを左右分割で追加)
+    FocusUrlBar,                 // Cmd+L (URLバーにフォーカス)
+    ReloadBrowser,               // Cmd+R (ブラウザ再読み込み)
+    BrowserBack,                 // Cmd+Left / スワイプ戻る
+    BrowserForward,              // Cmd+Right / スワイプ進む
+    RestartApp,                  // Cmd+Opt+R (TenT 本体再起動)
+    ToggleHelp,                  // Cmd+/ / Cmd+? (ショートカットヘルプ)
+    Copy,                        // Cmd+C
+    Paste,                       // Cmd+V
+    ClearScreen,                 // Cmd+K (画面・スクロールバッククリア)
+    Find,                        // Cmd+F (ペイン内検索)
+    FontSizeIncrease,            // Cmd++ / Cmd+= (フォントサイズ拡大)
+    FontSizeDecrease,            // Cmd+- (フォントサイズ縮小)
+    FontSizeReset,               // Cmd+Shift+0 / Cmd+Opt+0 (フォントサイズ初期化)
+    ToggleMinimizePane,          // Cmd+O (フォーカス中ペインの最小化トグル)
+    ToggleMinimizeAllPanes,      // Cmd+Shift+O (スロット内全ペインの最小化一括トグル)
+    StatusFeedbackCorrect,       // Cmd+Y (通知の正誤フィードバック: ○)
+    StatusFeedbackFalsePositive, // Cmd+N (通知の正誤フィードバック: × 実はActive)
 }
 
 /// Cmd+1..9/0、Cmd+Opt+1/2、Cmd+\、iTerm2互換ペイン操作、ブラウザ操作、Cmd+C/V を判定する
@@ -139,6 +141,8 @@ pub fn match_app_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppS
         KeyCode::KeyK => Some(AppShortcut::ClearScreen),
         KeyCode::KeyF => Some(AppShortcut::Find),
         KeyCode::KeyO => Some(AppShortcut::ToggleMinimizePane),
+        KeyCode::KeyY => Some(AppShortcut::StatusFeedbackCorrect),
+        KeyCode::KeyN => Some(AppShortcut::StatusFeedbackFalsePositive),
         _ => None,
     }
 }

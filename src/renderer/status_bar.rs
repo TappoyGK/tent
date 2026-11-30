@@ -16,17 +16,19 @@ impl Renderer {
         scale_factor: f32,
         overlays: &RenderOverlays<'_>,
         rects: &mut Vec<RectInstance>,
-    ) -> (StatusBarControls, bool) {
+    ) -> (StatusBarControls, bool, bool) {
         // メインステータスバーのテキスト・ボタン・URLバー更新
         let active_slot_ref = &workspace.slots[active_idx];
         let active_num = Slot::number_label(active_idx);
         let active_browser = active_slot_ref.focused_browser();
         let is_browser_bar = active_browser.is_some();
         let is_slot_browser_mode = active_slot_ref.view_mode == SlotViewMode::Browser;
+        let show_feedback = active_slot_ref.has_pending_feedback();
         let sb_ctrl = layout.status_bar_controls(
             scale_factor,
             is_browser_bar,
             overlays.daemon_version_mismatch,
+            show_feedback,
         );
 
         let btn_font_size = (10.5 * scale_factor).round().max(9.0);
@@ -315,7 +317,7 @@ impl Renderer {
         } else {
             "Upgrade"
         };
-        let btn_specs: [(usize, Rect, &str, bool); 8] = [
+        let btn_specs: [(usize, Rect, &str, bool); 10] = [
             (0, sb_ctrl.back_rect, "<", is_browser_bar),
             (1, sb_ctrl.forward_rect, ">", is_browser_bar),
             (2, sb_ctrl.reload_rect, "R", is_browser_bar),
@@ -329,12 +331,26 @@ impl Renderer {
                 upgrade_label,
                 overlays.daemon_version_mismatch,
             ),
+            (8, sb_ctrl.feedback_ok_rect, "○", show_feedback),
+            (9, sb_ctrl.feedback_ng_rect, "×", show_feedback),
         ];
         for (idx, rect, label, visible) in btn_specs {
             if !visible || rect.w <= 1.0 {
                 continue;
             }
-            let (bg, border, text_color) = if idx == 7 {
+            let (bg, border, text_color) = if idx == 8 {
+                (
+                    [0.10, 0.26, 0.16, 1.0],
+                    [0.30, 0.80, 0.45, 1.0],
+                    Color::rgb(0x98, 0xf2, 0xb2),
+                )
+            } else if idx == 9 {
+                (
+                    [0.32, 0.11, 0.13, 1.0],
+                    [0.92, 0.36, 0.38, 1.0],
+                    Color::rgb(0xff, 0xb4, 0xb8),
+                )
+            } else if idx == 7 {
                 if overlays.daemon_upgrade_confirm {
                     (
                         [0.44, 0.13, 0.15, 1.0],
@@ -373,11 +389,22 @@ impl Renderer {
                 let buf = &mut self.status_btn_buffers[idx];
                 buf.set_metrics(btn_metrics);
                 buf.set_size(Some(rect.w), Some(rect.h));
-                let mut attrs = Attrs::new().family(Family::Name("Menlo")).color(text_color);
-                if idx == 7 {
+                let is_symbol_btn = idx == 8 || idx == 9;
+                let family = if is_symbol_btn {
+                    Family::Name("Hiragino Sans")
+                } else {
+                    Family::Name("Menlo")
+                };
+                let mut attrs = Attrs::new().family(family).color(text_color);
+                if idx == 7 || is_symbol_btn {
                     attrs = attrs.weight(Weight::BOLD);
                 }
-                buf.set_text(label, &attrs, Shaping::Basic, None);
+                let shaping = if is_symbol_btn {
+                    Shaping::Advanced
+                } else {
+                    Shaping::Basic
+                };
+                buf.set_text(label, &attrs, shaping, None);
                 buf.shape_until_scroll(&mut self.font_system, false);
                 self.status_btn_labels[idx] = key;
             }
@@ -536,7 +563,7 @@ impl Renderer {
                 self.main_status_cache_key = status_key;
             }
         }
-        (sb_ctrl, is_browser_bar)
+        (sb_ctrl, is_browser_bar, show_feedback)
     }
 }
 
@@ -551,12 +578,13 @@ pub(super) fn push_status_bar_text_areas<'a>(
     mem_buffer: &'a Buffer,
     mem_label: &str,
     url_bar_buffer: &'a Buffer,
-    status_btn_buffers: &'a [Buffer; 8],
+    status_btn_buffers: &'a [Buffer; 10],
     layout: &AppLayout,
     scale_factor: f32,
     sb_ctrl: &StatusBarControls,
     is_browser_bar: bool,
     show_daemon_upgrade: bool,
+    show_feedback: bool,
     text_areas: &mut Vec<TextArea<'a>>,
 ) {
     // メインパネル上部ステータスバー
@@ -658,7 +686,7 @@ pub(super) fn push_status_bar_text_areas<'a>(
         });
     }
 
-    let btn_text_specs: [(usize, Rect, bool); 8] = [
+    let btn_text_specs: [(usize, Rect, bool); 10] = [
         (0, sb_ctrl.back_rect, is_browser_bar),
         (1, sb_ctrl.forward_rect, is_browser_bar),
         (2, sb_ctrl.reload_rect, is_browser_bar),
@@ -667,6 +695,8 @@ pub(super) fn push_status_bar_text_areas<'a>(
         (5, sb_ctrl.split_web_rect, true),
         (6, sb_ctrl.help_rect, true),
         (7, sb_ctrl.upgrade_daemon_rect, show_daemon_upgrade),
+        (8, sb_ctrl.feedback_ok_rect, show_feedback),
+        (9, sb_ctrl.feedback_ng_rect, show_feedback),
     ];
     for (idx, rect, visible) in btn_text_specs {
         if !visible || rect.w <= 1.0 {

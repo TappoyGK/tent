@@ -15,7 +15,12 @@ impl TentApp {
             .as_ref()
             .map(|w| w.scale_factor() as f32)
             .unwrap_or(1.0);
-        let ctrl = layout.status_bar_controls(scale, true, self.daemon_version_mismatch);
+        let show_feedback = self
+            .workspace
+            .as_ref()
+            .is_some_and(|ws| ws.active_slot_ref().has_pending_feedback());
+        let ctrl =
+            layout.status_bar_controls(scale, true, self.daemon_version_mismatch, show_feedback);
         Some(ctrl.url_bar_rect)
     }
 
@@ -682,6 +687,24 @@ impl TentApp {
                     self.request_redraw_now();
                 }
             }
+            AppShortcut::StatusFeedbackCorrect => {
+                self.record_status_feedback(true);
+            }
+            AppShortcut::StatusFeedbackFalsePositive => {
+                self.record_status_feedback(false);
+            }
         }
+    }
+
+    pub(crate) fn record_status_feedback(&mut self, is_correct: bool) {
+        let Some(ws) = self.workspace.as_mut() else {
+            return;
+        };
+        let slot_idx = ws.active_slot;
+        let Some(snapshot) = ws.active_slot_mut().take_pending_feedback() else {
+            return;
+        };
+        crate::status_feedback::append_feedback(slot_idx, &snapshot, is_correct);
+        self.request_redraw_now();
     }
 }

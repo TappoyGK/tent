@@ -149,8 +149,8 @@ pub struct Renderer {
     timer_cache_key: String,
     mem_buffer: Buffer,
     mem_cache_key: (String, bool, u32),
-    status_btn_buffers: [Buffer; 8],
-    status_btn_labels: [String; 8],
+    status_btn_buffers: [Buffer; 10],
+    status_btn_labels: [String; 10],
 
     // メインパネル下端フッター（ペイン別最終更新時刻）用バッファ
     footer_buffers: Vec<Buffer>,
@@ -454,7 +454,7 @@ impl Renderer {
         timer_buffer.set_wrap(Wrap::None);
         let mut mem_buffer = Buffer::new(&mut font_system, card_metrics);
         mem_buffer.set_wrap(Wrap::None);
-        let status_btn_buffers: [Buffer; 8] = std::array::from_fn(|_| {
+        let status_btn_buffers: [Buffer; 10] = std::array::from_fn(|_| {
             let mut b = Buffer::new(&mut font_system, card_metrics);
             b.set_wrap(Wrap::None);
             b
@@ -722,7 +722,7 @@ impl Renderer {
             [0.20, 0.23, 0.29, 1.0],
         );
 
-        let (sb_ctrl, is_browser_bar) = self.build_status_bar(
+        let (sb_ctrl, is_browser_bar, show_feedback) = self.build_status_bar(
             workspace,
             active_idx,
             layout,
@@ -829,6 +829,7 @@ impl Renderer {
             &sb_ctrl,
             is_browser_bar,
             overlays.daemon_version_mismatch,
+            show_feedback,
             &mut text_areas,
         );
         main_pane::push_main_pane_text_areas(

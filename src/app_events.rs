@@ -184,6 +184,11 @@ impl TentApp {
                     .and_then(Workspace::focused_browser)
                     .is_some();
 
+                let show_feedback = self
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|ws| ws.active_slot_ref().has_pending_feedback());
+
                 // 1. メイン上部ステータスバーのボタン・URLバー判定
                 if let Some(sb_hit) = self.layout.as_ref().and_then(|l| {
                     l.hit_test_status_bar(
@@ -192,6 +197,7 @@ impl TentApp {
                         scale,
                         is_browser_bar,
                         self.daemon_version_mismatch,
+                        show_feedback,
                     )
                 }) {
                     if sb_hit != StatusBarHit::UpgradeDaemon
@@ -267,6 +273,7 @@ impl TentApp {
                                     scale,
                                     is_browser_bar,
                                     self.daemon_version_mismatch,
+                                    show_feedback,
                                 );
                                 self.status_timer.dragging = true;
                                 self.status_timer.drag_rect = ctrl.timer_rect;
@@ -278,6 +285,12 @@ impl TentApp {
                                     );
                                 self.request_redraw_now();
                             }
+                        }
+                        StatusBarHit::FeedbackCorrect => {
+                            self.record_status_feedback(true);
+                        }
+                        StatusBarHit::FeedbackFalsePositive => {
+                            self.record_status_feedback(false);
                         }
                         StatusBarHit::UpgradeDaemon => {
                             let now = Instant::now();

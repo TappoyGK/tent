@@ -50,6 +50,7 @@ cargo test
 | `Cmd+Opt+Arrow` | 方向指定でペイン移動 |
 | `Cmd+Ctrl+Arrow` | 分割ペイン境界をリサイズ（境界線のマウスドラッグにも対応） |
 | `Cmd+O` / `Cmd+Shift+O` | ペイン最小化トグル（個別 / スロット内全ペイン一括。フォーカス中は展開・外れると再折りたたみ） |
+| `Cmd+Y` / `Cmd+N` | 黄色・オレンジ通知の正誤フィードバック記録（○: 正解 / ×: 実は Active。ヘッダーの `○`/`×` ボタンにも対応、`~/.config/tent/status_feedback.jsonl` へ追記） |
 | `Cmd+B` / `Cmd+Shift+B` | ターミナル ⇔ ブラウザ切替 / ブラウザを左右分割で追加 |
 | `Cmd+L` / `Cmd+R` | URL バーへフォーカス / ページ再読み込み |
 | `Cmd+Left` / `Cmd+Right` | ブラウザ戻る / 進む（2 本指スワイプ対応） |

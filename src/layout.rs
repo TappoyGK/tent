@@ -79,6 +79,8 @@ pub enum StatusBarHit {
     SplitBrowser,
     ToggleHelp,
     UpgradeDaemon,
+    FeedbackCorrect,
+    FeedbackFalsePositive,
     Version,
     Timer,
     TimerIcon,
@@ -98,6 +100,8 @@ pub struct StatusBarControls {
     pub toggle_mode_rect: Rect,
     pub split_web_rect: Rect,
     pub upgrade_daemon_rect: Rect,
+    pub feedback_ok_rect: Rect,
+    pub feedback_ng_rect: Rect,
     pub timer_rect: Rect,
     pub timer_icon_rect: Rect,
     pub mem_bar_rect: Rect,
@@ -243,6 +247,7 @@ impl AppLayout {
         scale: f32,
         is_browser: bool,
         show_daemon_upgrade: bool,
+        show_feedback: bool,
     ) -> StatusBarControls {
         let bar = self.main_status_rect;
         let pad_x = 8.0 * scale;
@@ -255,6 +260,7 @@ impl AppLayout {
         let ext_w = 36.0 * scale;
         let help_w = 22.0 * scale;
         let upgrade_w = 68.0 * scale;
+        let fb_w = 24.0 * scale;
         let version_chars = env!("TENT_DISPLAY_VERSION").len().max(7) as f32;
         let version_w = (version_chars * 6.6 + 6.0) * scale;
         let clock_w = 208.0 * scale;
@@ -287,14 +293,25 @@ impl AppLayout {
         } else {
             (Rect::default(), left_anchor)
         };
+        let (feedback_ok_rect, feedback_ng_rect, after_feedback_x) = if show_feedback {
+            let ng_x = (after_upgrade_x - gap - fb_w).max(bar.x);
+            let ok_x = (ng_x - gap - fb_w).max(bar.x);
+            (
+                Rect::new(ok_x, btn_y, fb_w, btn_h),
+                Rect::new(ng_x, btn_y, fb_w, btn_h),
+                ok_x,
+            )
+        } else {
+            (Rect::default(), Rect::default(), after_upgrade_x)
+        };
 
         // ステータスバーの横長タイマー（右端=0分, 左端=60分）＋左隣の砂時計アイコン
         let timer_w = 132.0 * scale;
         let icon_w = 14.0 * scale;
-        let timer_x = (after_upgrade_x - gap * 2.0 - timer_w).max(bar.x);
+        let timer_x = (after_feedback_x - gap * 2.0 - timer_w).max(bar.x);
         let icon_x = (timer_x - gap - icon_w).max(bar.x);
         let (timer_rect, timer_icon_rect) =
-            if after_upgrade_x - bar.x >= timer_w + icon_w + 185.0 * scale {
+            if after_feedback_x - bar.x >= timer_w + icon_w + 185.0 * scale {
                 (
                     Rect::new(timer_x, btn_y, timer_w, btn_h),
                     Rect::new(icon_x, btn_y, icon_w, btn_h),
@@ -305,7 +322,7 @@ impl AppLayout {
         let after_timer_x = if timer_rect.w > 0.0 {
             icon_x
         } else {
-            after_upgrade_x
+            after_feedback_x
         };
         // メモリ使用量モニターバー（80% = 1.0GiB、100% = 1.25GiB）をタイマーの左隣に配置
         let mem_w = 76.0 * scale;
@@ -320,7 +337,7 @@ impl AppLayout {
         } else if timer_rect.w > 0.0 {
             (icon_x - gap * 2.0).max(bar.x)
         } else {
-            (after_upgrade_x - gap).max(bar.x)
+            (after_feedback_x - gap).max(bar.x)
         };
 
         if !is_browser {
@@ -331,6 +348,8 @@ impl AppLayout {
                 split_web_rect,
                 toggle_mode_rect,
                 upgrade_daemon_rect,
+                feedback_ok_rect,
+                feedback_ng_rect,
                 timer_rect,
                 timer_icon_rect,
                 mem_bar_rect,
@@ -363,6 +382,8 @@ impl AppLayout {
             toggle_mode_rect,
             split_web_rect,
             upgrade_daemon_rect,
+            feedback_ok_rect,
+            feedback_ng_rect,
             timer_rect,
             timer_icon_rect,
             mem_bar_rect,
@@ -371,6 +392,7 @@ impl AppLayout {
     }
 
     /// メイン上部ステータスバーのクリック対象を判定する
+    #[allow(clippy::too_many_arguments)]
     pub fn hit_test_status_bar(
         &self,
         px: f32,
@@ -378,16 +400,23 @@ impl AppLayout {
         scale: f32,
         is_browser: bool,
         show_daemon_upgrade: bool,
+        show_feedback: bool,
     ) -> Option<StatusBarHit> {
         if !self.main_status_rect.contains(px, py) {
             return None;
         }
-        let c = self.status_bar_controls(scale, is_browser, show_daemon_upgrade);
+        let c = self.status_bar_controls(scale, is_browser, show_daemon_upgrade, show_feedback);
         if c.timer_icon_rect.w > 0.0 && c.timer_icon_rect.contains(px, py) {
             return Some(StatusBarHit::TimerIcon);
         }
         if c.timer_rect.w > 0.0 && c.timer_rect.contains(px, py) {
             return Some(StatusBarHit::Timer);
+        }
+        if show_feedback && c.feedback_ok_rect.w > 0.0 && c.feedback_ok_rect.contains(px, py) {
+            return Some(StatusBarHit::FeedbackCorrect);
+        }
+        if show_feedback && c.feedback_ng_rect.w > 0.0 && c.feedback_ng_rect.contains(px, py) {
+            return Some(StatusBarHit::FeedbackFalsePositive);
         }
         if show_daemon_upgrade && c.upgrade_daemon_rect.contains(px, py) {
             return Some(StatusBarHit::UpgradeDaemon);

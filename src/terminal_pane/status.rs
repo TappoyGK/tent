@@ -13,6 +13,7 @@ use super::{
     WAITING_IDLE_THRESHOLD,
 };
 use crate::daemon::{AiHookState, AiTool};
+use crate::status_feedback::{AttentionKind, AttentionSnapshot, AttentionTrigger, unix_now_secs};
 
 impl TerminalPane {
     /// このペインが AI フック駆動モードで管理されているか返す。
@@ -101,6 +102,11 @@ impl TerminalPane {
                 self.last_output_instant = None;
                 if !is_active {
                     self.is_waiting_input = true;
+                    self.record_attention_snapshot(
+                        AttentionKind::Waiting,
+                        AttentionTrigger::AiHookWaiting,
+                        now,
+                    );
                 }
                 let long_enough =
                     worked_duration.is_none_or(|d| d >= BACKGROUND_NOTIFY_MIN_DURATION);
@@ -121,6 +127,58 @@ impl TerminalPane {
             }
         }
         true
+    }
+
+    /// 黄色・オレンジ通知が発火した瞬間の状態と末尾テキストをスナップショット保持する
+    pub(crate) fn record_attention_snapshot(
+        &mut self,
+        kind: AttentionKind,
+        trigger: AttentionTrigger,
+        now: Instant,
+    ) {
+        let ai_tool = self.active_ai_tool.map(|t| match t {
+            AiTool::Claude => "claude",
+            AiTool::Agy => "agy",
+            AiTool::Codex => "codex",
+        });
+        let alt_screen = self.is_alt_screen();
+        let secs_since_last_output = self
+            .last_pty_output_instant
+            .or(self.last_output_instant)
+            .map(|t| now.saturating_duration_since(t).as_secs_f32());
+        let has_work_indicator = self.has_active_work_indicator();
+        let mut tail_lines = Vec::new();
+        if self.rows > 0 && self.cols > 0 {
+            let visible = extract_selection_from_terminal(
+                &self.terminal,
+                self.cols,
+                self.rows,
+                (0, 0),
+                (self.cols.saturating_sub(1), self.rows.saturating_sub(1)),
+            );
+            let non_empty: Vec<String> = visible
+                .lines()
+                .map(|l| l.trim_end().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let start = non_empty.len().saturating_sub(20);
+            tail_lines = non_empty[start..].to_vec();
+        }
+        self.last_attention_snapshot = Some(AttentionSnapshot {
+            triggered_at_unix: unix_now_secs(),
+            pane_id: self.id,
+            kind,
+            trigger,
+            folder_name: self.folder_name.clone(),
+            ai_tool,
+            ai_hook_managed: self.is_ai_hook_managed(),
+            alt_screen,
+            cols: self.cols,
+            rows: self.rows,
+            secs_since_last_output,
+            has_work_indicator,
+            tail_lines,
+        });
     }
 
     /// 処理中・出力中か（LED・出力中ハイライト用）。
@@ -273,6 +331,11 @@ impl TerminalPane {
                     && !self.is_waiting_input
                 {
                     self.is_waiting_input = true;
+                    self.record_attention_snapshot(
+                        AttentionKind::Waiting,
+                        AttentionTrigger::AgyPermissionPrompt,
+                        now,
+                    );
                     return true;
                 }
                 return false;
@@ -293,6 +356,11 @@ impl TerminalPane {
                     self.last_output_instant = None;
                     if !is_active {
                         self.is_waiting_input = true;
+                        self.record_attention_snapshot(
+                            AttentionKind::Waiting,
+                            AttentionTrigger::AgyPermissionPrompt,
+                            now,
+                        );
                     }
                     if (!is_active || !window_focused)
                         && let Some(label) = slot_label
@@ -333,6 +401,11 @@ impl TerminalPane {
             }
             if !self.is_waiting_input {
                 self.is_waiting_input = true;
+                self.record_attention_snapshot(
+                    AttentionKind::Waiting,
+                    AttentionTrigger::IdleTimeout,
+                    now,
+                );
                 if should_notify && let Some(label) = slot_label {
                     let title = format!("TenT [{}] {}", label, self.folder_name);
                     self.try_send_os_notification(

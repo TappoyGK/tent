@@ -400,31 +400,33 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
         return None;
     }
     match key_code {
-        0x12 => Some(AppShortcut::SelectSlot(0)),             // 1
-        0x13 => Some(AppShortcut::SelectSlot(1)),             // 2
-        0x14 => Some(AppShortcut::SelectSlot(2)),             // 3
-        0x15 => Some(AppShortcut::SelectSlot(3)),             // 4
-        0x17 => Some(AppShortcut::SelectSlot(4)),             // 5
-        0x16 => Some(AppShortcut::SelectSlot(5)),             // 6
-        0x1A => Some(AppShortcut::SelectSlot(6)),             // 7
-        0x1C => Some(AppShortcut::SelectSlot(7)),             // 8
-        0x19 => Some(AppShortcut::SelectSlot(8)),             // 9
-        0x1D => Some(AppShortcut::SelectSlot(9)),             // 0
-        0x2A => Some(AppShortcut::ToggleAllCols),             // \
-        0x02 => Some(AppShortcut::SplitVertical),             // D
-        0x0D => Some(AppShortcut::ClosePane),                 // W
-        0x0B => Some(AppShortcut::ToggleBrowser),             // B
-        0x25 => Some(AppShortcut::FocusUrlBar),               // L
-        0x0F => Some(AppShortcut::ReloadBrowser),             // R
-        0x7B => Some(AppShortcut::BrowserBack),               // Left
-        0x7C => Some(AppShortcut::BrowserForward),            // Right
-        0x2C => Some(AppShortcut::ToggleHelp),                // /
-        0x21 => Some(AppShortcut::FocusPane(FocusDir::Prev)), // [
-        0x1E => Some(AppShortcut::FocusPane(FocusDir::Next)), // ]
-        0x03 => Some(AppShortcut::Find),                      // F
-        0x1F => Some(AppShortcut::ToggleMinimizePane),        // O
-        0x45 => Some(AppShortcut::FontSizeIncrease),          // Numpad +
-        0x4E => Some(AppShortcut::FontSizeDecrease),          // Numpad -
+        0x12 => Some(AppShortcut::SelectSlot(0)),               // 1
+        0x13 => Some(AppShortcut::SelectSlot(1)),               // 2
+        0x14 => Some(AppShortcut::SelectSlot(2)),               // 3
+        0x15 => Some(AppShortcut::SelectSlot(3)),               // 4
+        0x17 => Some(AppShortcut::SelectSlot(4)),               // 5
+        0x16 => Some(AppShortcut::SelectSlot(5)),               // 6
+        0x1A => Some(AppShortcut::SelectSlot(6)),               // 7
+        0x1C => Some(AppShortcut::SelectSlot(7)),               // 8
+        0x19 => Some(AppShortcut::SelectSlot(8)),               // 9
+        0x1D => Some(AppShortcut::SelectSlot(9)),               // 0
+        0x2A => Some(AppShortcut::ToggleAllCols),               // \
+        0x02 => Some(AppShortcut::SplitVertical),               // D
+        0x0D => Some(AppShortcut::ClosePane),                   // W
+        0x0B => Some(AppShortcut::ToggleBrowser),               // B
+        0x25 => Some(AppShortcut::FocusUrlBar),                 // L
+        0x0F => Some(AppShortcut::ReloadBrowser),               // R
+        0x7B => Some(AppShortcut::BrowserBack),                 // Left
+        0x7C => Some(AppShortcut::BrowserForward),              // Right
+        0x2C => Some(AppShortcut::ToggleHelp),                  // /
+        0x21 => Some(AppShortcut::FocusPane(FocusDir::Prev)),   // [
+        0x1E => Some(AppShortcut::FocusPane(FocusDir::Next)),   // ]
+        0x03 => Some(AppShortcut::Find),                        // F
+        0x1F => Some(AppShortcut::ToggleMinimizePane),          // O
+        0x10 => Some(AppShortcut::StatusFeedbackCorrect),       // Y
+        0x2D => Some(AppShortcut::StatusFeedbackFalsePositive), // N
+        0x45 => Some(AppShortcut::FontSizeIncrease),            // Numpad +
+        0x4E => Some(AppShortcut::FontSizeDecrease),            // Numpad -
         _ => None,
     }
 }
