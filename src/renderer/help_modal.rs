@@ -114,6 +114,7 @@ impl Renderer {
                     "  Cmd+Opt+Arrow    方向指定でペイン移動\n",
                     "  Cmd+Ctrl+Arrow   分割ペイン境界をリサイズ\n",
                     "  Cmd+O / Shift+O  ペイン最小化（個別 / 一括トグル）\n",
+                    "  Cmd+Y / Cmd+N    通知の正誤フィードバック記録（○ / ×）\n",
                 );
                 let right_text = concat!(
                     "[ Browser ]\n",

@@ -13,6 +13,7 @@ mod platform;
 mod renderer;
 mod slot;
 mod state;
+mod status_feedback;
 mod terminal_pane;
 
 use std::collections::VecDeque;

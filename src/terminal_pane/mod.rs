@@ -19,6 +19,7 @@ use ghostty_vt::{Event as VtEvent, RenderState, Terminal, TerminalOptions};
 
 use crate::daemon::{AiHookState, AiTool, DaemonClient, ReplayedPane};
 use crate::macos;
+use crate::status_feedback::{AttentionKind, AttentionSnapshot, AttentionTrigger};
 
 pub use search::{SearchMatch, resolve_tracked_search_match_index};
 pub use selection::UrlMatch;
@@ -161,6 +162,8 @@ pub struct TerminalPane {
     pub generation: u64,
     /// 画面内容・リサイズ変化の検知用世代カウンタ（スクロールだけでは増えない）
     pub content_generation: u64,
+    /// 直近の黄色・オレンジ通知発火スナップショット（ヘッダー ○/× フィードバック収集用）
+    pub last_attention_snapshot: Option<AttentionSnapshot>,
 }
 
 impl TerminalPane {
@@ -263,6 +266,7 @@ impl TerminalPane {
             minimap_dirty: true,
             generation: 1,
             content_generation: 1,
+            last_attention_snapshot: None,
         })
     }
 
@@ -343,6 +347,7 @@ impl TerminalPane {
             minimap_dirty: true,
             generation: 1,
             content_generation: 1,
+            last_attention_snapshot: None,
         };
         pane.mark_screen_seen();
         Ok(pane)
@@ -575,6 +580,11 @@ impl TerminalPane {
             }
             if osc133_completed_long && !is_active && !in_startup_grace {
                 self.is_waiting_input = true;
+                self.record_attention_snapshot(
+                    AttentionKind::Waiting,
+                    AttentionTrigger::Osc133Completed,
+                    now,
+                );
                 self.had_background_output = false;
                 self.work_indicator_started_at = None;
                 let title = format!("TenT [{}] {}", slot_label, self.folder_name);
@@ -618,6 +628,11 @@ impl TerminalPane {
         if let Some((title, body)) = last_desktop_notif {
             if !is_active {
                 self.has_notification = true;
+                self.record_attention_snapshot(
+                    AttentionKind::Notification,
+                    AttentionTrigger::DesktopNotification,
+                    now,
+                );
             }
             if !is_active || !window_focused {
                 let notif_title = if title.is_empty() {
@@ -635,6 +650,11 @@ impl TerminalPane {
         } else if saw_bell && !in_startup_grace && !is_resize_redraw {
             if !is_active {
                 self.has_notification = true;
+                self.record_attention_snapshot(
+                    AttentionKind::Notification,
+                    AttentionTrigger::Bell,
+                    now,
+                );
             }
             if !is_active || !window_focused {
                 let title = format!("TenT [{}] {}", slot_label, self.folder_name);
