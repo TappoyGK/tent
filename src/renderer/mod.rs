@@ -53,7 +53,6 @@ struct CachedMainSpan {
 
 struct CachedPaneVisual {
     generation: u64,
-    width_px: u32,
     font_size_px: f32,
     cell_w: f32,
     cell_h: f32,

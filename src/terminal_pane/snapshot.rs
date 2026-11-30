@@ -36,7 +36,7 @@ impl Default for MinimapSnapshot {
 }
 
 /// メイン画面描画用の1スパン（セル列位置付き）
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StyledSpan {
     pub start_col: u16,
     pub text: String,
@@ -180,16 +180,20 @@ impl TerminalPane {
         let default_bg = rgb_to_f32(colors.background);
 
         let dirty_state = snapshot.dirty().unwrap_or(Dirty::Full);
-        let full_rebuild = force_full
-            || existing.is_none()
-            || dirty_state == Dirty::Full
-            || existing
-                .as_ref()
-                .is_some_and(|e| e.rows.len() != rows_count);
+        let prev_rows_opt = if force_full {
+            None
+        } else {
+            existing.map(|e| e.rows)
+        };
+        let row_count_changed = prev_rows_opt.as_ref().is_none_or(|r| r.len() != rows_count);
+        let full_rebuild = force_full || dirty_state == Dirty::Full || row_count_changed;
 
-        let mut rows = match existing {
-            Some(e) if !full_rebuild => e.rows,
-            _ => vec![RowSnapshot::default(); rows_count],
+        let mut rows = if let Some(mut prev) = prev_rows_opt {
+            prev.truncate(rows_count);
+            prev.resize_with(rows_count, RowSnapshot::default);
+            prev
+        } else {
+            vec![RowSnapshot::default(); rows_count]
         };
         let mut dirty_rows = Vec::new();
 
@@ -303,12 +307,16 @@ impl TerminalPane {
                         }
                     }
 
+                    // 幅変更や全画面再描画でも、テキストスパンが前回と完全一致する行は再シェイプを省略する
+                    let spans_changed = force_full || rows[row_idx].spans != spans;
                     rows[row_idx] = RowSnapshot {
                         spans,
                         cell_bgs,
                         box_glyphs,
                     };
-                    dirty_rows.push(row_idx);
+                    if spans_changed {
+                        dirty_rows.push(row_idx);
+                    }
                 }
                 row_idx += 1;
             }

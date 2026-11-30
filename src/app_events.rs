@@ -28,9 +28,14 @@ impl TentApp {
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
                 if !focused && self.divider_drag.take().is_some() {
+                    if let Some(ws) = self.workspace.as_mut() {
+                        ws.resize_active_slot();
+                    }
                     self.hovered_divider = None;
+                    self.sync_browsers();
                     self.save_state();
                     self.update_cursor_icon();
+                    self.request_redraw_now();
                 }
             }
             WindowEvent::Resized | WindowEvent::ScaleFactorChanged => {
@@ -45,7 +50,7 @@ impl TentApp {
                 let py = position.y as f32;
                 self.cursor_pos = (px, py);
 
-                // 分割ペイン境界線のドラッグリサイズ中
+                // 分割ペイン境界線のドラッグリサイズ中（ドラッグ中は PTY へ SIGWINCH を送らず離した時に 1 回だけ送る）
                 if let Some(drag) = self.divider_drag.as_ref() {
                     let path = drag.path.clone();
                     let axis = drag.axis;
@@ -55,7 +60,7 @@ impl TentApp {
                     let changed = self
                         .workspace
                         .as_mut()
-                        .is_some_and(|ws| ws.set_active_split_ratio(&path, ratio));
+                        .is_some_and(|ws| ws.set_active_split_ratio(&path, ratio, false));
                     if changed {
                         self.sync_browsers();
                         self.request_redraw_now();
@@ -507,6 +512,10 @@ impl TentApp {
                 ..
             } => {
                 if self.divider_drag.take().is_some() {
+                    if let Some(ws) = self.workspace.as_mut() {
+                        ws.resize_active_slot();
+                    }
+                    self.sync_browsers();
                     let (px, py) = self.cursor_pos;
                     let scale = self
                         .window

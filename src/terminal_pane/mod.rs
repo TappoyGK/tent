@@ -713,9 +713,13 @@ impl TerminalPane {
         }
         // リサイズ時点で未確認の変化がなかった場合は、リサイズによる折り返し変化を
         // 「未確認の出力」と誤認しないよう基準ハッシュを新サイズへ追従させる
-        let screen_was_unseen_clean = self.last_seen_total_rows
-            == self.terminal.total_rows().unwrap_or(0)
-            && self.current_active_line_hashes() == self.last_seen_line_hashes;
+        let screen_was_unseen_clean = !self.last_seen_line_hashes.is_empty()
+            && self.last_seen_total_rows == self.terminal.total_rows().unwrap_or(0)
+            && if !self.active_lines_dirty {
+                self.last_active_line_hashes == self.last_seen_line_hashes
+            } else {
+                self.current_active_line_hashes() == self.last_seen_line_hashes
+            };
         self.cols = cols;
         self.rows = rows;
         self.last_cell_px = (cell_w_px, cell_h_px);
