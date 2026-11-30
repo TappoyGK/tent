@@ -446,8 +446,8 @@ impl Workspace {
         )
     }
 
-    /// アクティブスロットの指定分割ノードの比率を更新し、ペインを再レイアウトする
-    pub fn set_active_split_ratio(&mut self, path: &[bool], ratio: f32) -> bool {
+    /// アクティブスロットの指定分割ノードの比率を更新し、`sync_pty` が true ならペインの PTY もリサイズする
+    pub fn set_active_split_ratio(&mut self, path: &[bool], ratio: f32, sync_pty: bool) -> bool {
         let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
         let min_w = cw * 10.0;
         let min_h = ch * 4.0;
@@ -462,10 +462,19 @@ impl Workspace {
                 .as_mut()
                 .is_some_and(|r| r.set_split_ratio(path, ratio, area, gap, min_w, min_h)),
         };
-        if changed && slot.view_mode == SlotViewMode::Panes {
+        if changed && sync_pty && slot.view_mode == SlotViewMode::Panes {
             slot.resize_to_area(area, gap, cw, ch);
         }
         changed
+    }
+
+    /// アクティブスロット内の全展開ターミナルペインを現在レイアウトへ同期リサイズする
+    pub fn resize_active_slot(&mut self) {
+        let (area, gap, cw, ch) = (self.main_area, self.pane_gap, self.cell_w, self.cell_h);
+        let slot = &mut self.slots[self.active_slot];
+        if slot.view_mode == SlotViewMode::Panes {
+            slot.resize_to_area(area, gap, cw, ch);
+        }
     }
 
     /// フォーカス中ペインに最も近い該当軸の分割境界をキーボード操作で調整する

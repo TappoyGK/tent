@@ -450,3 +450,36 @@ fn test_tracked_selection_survives_scrollback_pruning_and_clears_on_csi_3j() {
     assert_eq!(pane.tracked_selection_to_viewport(&tail_a, &tail_b), None);
     assert_eq!(pane.extract_tracked_selection_text(&tail_a, &tail_b), "");
 }
+
+#[test]
+fn test_resize_only_marks_changed_span_rows_dirty() {
+    use std::path::PathBuf;
+
+    use super::super::TerminalPane;
+    use crate::daemon::{DaemonClient, ReplayedPane};
+
+    let mut pane = TerminalPane::attach_from_replay(
+        ReplayedPane {
+            pane_id: 1,
+            cols: 40,
+            rows: 6,
+            cwd: PathBuf::from("/tmp"),
+            replay_bytes: b"short-line-0\r\nshort-line-1\r\nthis-is-a-long-line-that-will-wrap-when-narrow\r\n".to_vec(),
+        },
+        DaemonClient::dummy_for_test(),
+    )
+    .unwrap();
+
+    let (snap1, _) = pane.update_main_snapshot(None, true).unwrap();
+    // 横幅を 40 -> 20 へ狭める: 0〜1行目の短い行はスパン不変なので dirty_rows に含まれないこと
+    pane.resize(20, 6, 8, 16);
+    let (_snap2, dirty_rows) = pane.update_main_snapshot(Some(snap1), false).unwrap();
+    assert!(
+        !dirty_rows.contains(&0) && !dirty_rows.contains(&1),
+        "unchanged short rows should not be re-shaped on resize: {dirty_rows:?}"
+    );
+    assert!(
+        dirty_rows.contains(&2),
+        "wrapped long row must be marked dirty: {dirty_rows:?}"
+    );
+}

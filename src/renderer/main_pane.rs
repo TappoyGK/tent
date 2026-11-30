@@ -65,11 +65,10 @@ impl Renderer {
 
         if let Some(root) = workspace.slots[active_idx].root.as_mut() {
             let now = std::time::Instant::now();
-            for &(pid, rect) in active_pane_rects {
+            for &(pid, _rect) in active_pane_rects {
                 if collapsed_ids.contains(&pid) {
                     continue;
                 }
-                let width_px = rect.w.round() as u32;
                 let (pane_fs_px, pane_cw, pane_ch) = self.pane_font_metrics(pid, scale_factor);
                 let metrics = Metrics::new(pane_fs_px, pane_ch);
                 if let Some(pane) = root.terminal_pane_mut(pid) {
@@ -77,21 +76,19 @@ impl Renderer {
                     let font_changed = prev_entry
                         .as_ref()
                         .is_none_or(|c| (c.font_size_px - pane_fs_px).abs() > 0.1);
-                    let width_changed =
-                        font_changed || prev_entry.as_ref().is_none_or(|c| c.width_px != width_px);
                     let gen_changed = prev_entry
                         .as_ref()
                         .is_none_or(|c| c.generation != pane.generation);
 
                     // Synchronized Output (Mode 2026) 中は中間フレームを描画せず前の完成フレームを維持する
-                    if !width_changed && pane.is_render_held(now) && prev_entry.is_some() {
+                    if !font_changed && pane.is_render_held(now) && prev_entry.is_some() {
                         if let Some(entry) = prev_entry {
                             self.pane_cache.insert(pid, entry);
                         }
                         continue;
                     }
 
-                    if !width_changed && !gen_changed {
+                    if !font_changed && !gen_changed {
                         if let Some(entry) = prev_entry {
                             self.pane_cache.insert(pid, entry);
                         }
@@ -100,13 +97,14 @@ impl Renderer {
 
                     let generation = pane.generation;
                     let (prev_snap, mut row_spans) = match prev_entry {
-                        Some(entry) if !width_changed => (Some(entry.snapshot), entry.row_spans),
+                        Some(entry) if !font_changed => (Some(entry.snapshot), entry.row_spans),
                         _ => (None, Vec::new()),
                     };
 
                     if let Some((snap, dirty_rows)) =
-                        pane.update_main_snapshot(prev_snap, width_changed)
+                        pane.update_main_snapshot(prev_snap, font_changed)
                     {
+                        row_spans.truncate(snap.rows.len());
                         row_spans.resize_with(snap.rows.len(), Vec::new);
                         for row_i in dirty_rows {
                             let row_bufs = &mut row_spans[row_i];
@@ -114,7 +112,8 @@ impl Renderer {
                             for s in &snap.rows[row_i].spans {
                                 let mut buf = Buffer::new(&mut self.font_system, metrics);
                                 buf.set_wrap(Wrap::None);
-                                buf.set_size(Some(rect.w), Some(pane_ch));
+                                // Wrap::None かつ描画時に pane_bounds でクリップするため、幅非依存にしてリサイズ時の再シェイプを防ぐ
+                                buf.set_size(None, Some(pane_ch));
 
                                 let is_ascii = s.text.is_ascii();
                                 let family = if is_ascii {
@@ -151,7 +150,6 @@ impl Renderer {
                             pid,
                             CachedPaneVisual {
                                 generation,
-                                width_px,
                                 font_size_px: pane_fs_px,
                                 cell_w: pane_cw,
                                 cell_h: pane_ch,
