@@ -448,12 +448,11 @@ impl TentApp {
         match shortcut {
             AppShortcut::SelectSlot(slot_idx) => {
                 if let Some(ws) = self.workspace.as_mut() {
-                    let target = if ws.active_slot == slot_idx {
-                        (slot_idx + 5) % crate::slot::NUM_SLOTS
+                    if ws.active_slot == slot_idx {
+                        ws.toggle_active_slot_browser();
                     } else {
-                        slot_idx
-                    };
-                    ws.select_slot(target);
+                        ws.select_slot(slot_idx);
+                    }
                 }
                 self.selection = None;
                 self.scroll_accum_px = 0.0;
