@@ -179,18 +179,10 @@ impl ApplicationHandler for TentApp {
                     self.request_redraw_now();
                 }
             }
-            AppEvent::BrowserUrlChanged { pane_id, url } => {
-                // サブフレームの URL で上書きされないよう、実メインフレームの URL を優先して同期
-                let live_changed = self.sync_live_browser_urls();
-                let mut changed = live_changed;
-                if !live_changed
-                    && (url.starts_with("http://") || url.starts_with("https://"))
-                    && let Some(ws) = self.workspace.as_mut()
-                    && ws.update_browser_url(pane_id, url.clone())
-                {
-                    changed = true;
-                }
-                if changed {
+            AppEvent::BrowserUrlChanged => {
+                // with_navigation_handler は広告や埋め込み iframe の読み込みでも発火するため、
+                // サブフレーム URL で上書きせず実メインフレーム URL（live_url）のみ同期する
+                if self.sync_live_browser_urls() {
                     self.last_snapshot_poll =
                         Instant::now() - SNAPSHOT_POLL_INTERVAL + Duration::from_millis(500);
                     self.save_state();

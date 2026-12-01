@@ -651,7 +651,13 @@ impl TentApp {
                 if self.search.is_some() {
                     // 検索バー編集中でもスロット切替・Cmd+F 全選択等のアプリショートカットは通す
                     if let Some(shortcut) = match_app_shortcut(&event, self.modifiers)
-                        && !matches!(shortcut, AppShortcut::Copy | AppShortcut::Paste)
+                        && !matches!(
+                            shortcut,
+                            AppShortcut::Copy
+                                | AppShortcut::Paste
+                                | AppShortcut::BrowserBack
+                                | AppShortcut::BrowserForward
+                        )
                     {
                         self.handle_shortcut(shortcut);
                         return;
