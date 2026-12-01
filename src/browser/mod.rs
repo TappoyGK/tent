@@ -20,6 +20,10 @@ use crate::layout::Rect;
 use crate::platform::{AppProxy, NativeWindow};
 use crate::terminal_pane::{AppEvent, PaneId};
 
+/// macOS のデフォルト WKWebView UA には `Version/... Safari/...` が含まれず
+/// YouTube ライブチャット等で古いブラウザ扱いされるため、標準 Safari 互換 UA を指定する
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15";
+
 const BROWSER_ZOOM_STEPS: &[f64] = &[
     0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
 ];
@@ -133,6 +137,7 @@ impl BrowserManager {
                 let nav_url = normalize_url_input(url);
                 let mut builder = WebViewBuilder::new()
                     .with_url(&nav_url)
+                    .with_user_agent(BROWSER_USER_AGENT)
                     .with_bounds(wry_rect)
                     .with_devtools(true)
                     .with_back_forward_navigation_gestures(false)
@@ -252,6 +257,7 @@ impl BrowserManager {
         let nav_url = normalize_url_input(url);
         let mut builder = WebViewBuilder::new()
             .with_url(&nav_url)
+            .with_user_agent(BROWSER_USER_AGENT)
             .with_bounds(wry_rect)
             .with_visible(false)
             .with_devtools(true)
