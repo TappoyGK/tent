@@ -86,11 +86,6 @@ pub enum AppEvent {
         pane_id: PaneId,
         url: String,
     },
-    BrowserSwipePreview {
-        dir: i8,
-        progress: f32,
-        ready: bool,
-    },
     DragHover {
         px: f32,
         py: f32,
