@@ -264,15 +264,6 @@ impl ApplicationHandler for TentApp {
                 self.save_state();
                 self.request_redraw_now();
             }
-            AppEvent::BrowserSwipePreview {
-                dir,
-                progress,
-                ready,
-            } => {
-                if let Some(b) = self.workspace.as_ref().and_then(Workspace::focused_browser) {
-                    self.browsers.set_swipe_preview(b.id, dir, progress, ready);
-                }
-            }
             AppEvent::DragHover { px, py } => {
                 if let Some(ws) = self.workspace.as_mut() {
                     let needs_focus = ws
