@@ -101,7 +101,7 @@ impl Renderer {
 
                 let left_text = concat!(
                     "[ Slots & Sidebar ]\n",
-                    "  Cmd+1..9 / 0     スロット切替（再押しで隣列と往復）\n",
+                    "  Cmd+1..9 / 0     スロット切替（再押しでターミナル⇔ブラウザ）\n",
                     "  Cmd+Opt+1 / 2    1-5列 / 6-0列 折りたたみ\n",
                     "  Cmd+\\            サイドバー全列トグル\n",
                     "  Sidebar D&D      スロット入替\n",
