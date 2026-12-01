@@ -29,6 +29,8 @@ use selection::{
     extract_selection_from_screen, find_url_at_cell, line_bounds_at_screen,
     screen_selection_to_viewport, viewport_top_screen_row, word_bounds_at_screen,
 };
+#[cfg(test)]
+pub use snapshot::is_custom_box_or_block;
 pub use snapshot::{MainScreenSnapshot, MinimapSnapshot};
 pub use uri::extract_folder_name;
 use uri::parse_pwd_uri;
