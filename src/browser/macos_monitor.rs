@@ -142,16 +142,6 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                     }
                 });
                 if let Some(shortcut) = shortcut {
-                    // ネイティブ URL バー（NSTextField）編集中は Cmd+←/→ を行頭/行末移動へ譲る
-                    if matches!(
-                        shortcut,
-                        AppShortcut::BrowserBack | AppShortcut::BrowserForward
-                    ) && let Some(mtm) = MainThreadMarker::new()
-                        && let Some(win) = event.window(mtm)
-                        && is_native_text_field_focused(&win)
-                    {
-                        return event_ptr.as_ptr();
-                    }
                     // ネイティブ URL バー（NSTextField）編集中はフォントサイズ／ズーム系ショートカットを透過する
                     if matches!(
                         shortcut,
@@ -257,8 +247,6 @@ fn match_macos_keycode_shortcut(key_code: u16, shift: bool, opt: bool) -> Option
         0x0B => Some(AppShortcut::ToggleBrowser),               // B
         0x25 => Some(AppShortcut::FocusUrlBar),                 // L
         0x0F => Some(AppShortcut::ReloadBrowser),               // R
-        0x7B => Some(AppShortcut::BrowserBack),                 // Left
-        0x7C => Some(AppShortcut::BrowserForward),              // Right
         0x2C => Some(AppShortcut::ToggleHelp),                  // /
         0x21 => Some(AppShortcut::FocusPane(FocusDir::Prev)),   // [
         0x1E => Some(AppShortcut::FocusPane(FocusDir::Next)),   // ]

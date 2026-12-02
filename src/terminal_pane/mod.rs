@@ -60,10 +60,7 @@ pub enum AppEvent {
         px: f32,
         py: f32,
     },
-    BrowserUrlChanged {
-        pane_id: PaneId,
-        url: String,
-    },
+    BrowserUrlChanged,
     BrowserPageCommitted {
         pane_id: PaneId,
         url: String,

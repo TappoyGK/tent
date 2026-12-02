@@ -16,6 +16,7 @@ pub use macos_monitor::{current_macos_modifiers, install_macos_shortcut_monitor}
 use scripts::IN_TAB_FULLSCREEN_JS;
 pub use url::{BrowserPaneMeta, DEFAULT_BROWSER_URL, escape_js_string, normalize_url_input};
 
+use crate::key_map::AppShortcut;
 use crate::layout::Rect;
 use crate::platform::{AppProxy, NativeWindow};
 use crate::terminal_pane::{AppEvent, PaneId};
@@ -150,6 +151,12 @@ impl BrowserManager {
                                 pane_id: id,
                                 is_playing: body == "audio:1",
                             });
+                        } else if body == "nav:back" {
+                            let _ =
+                                proxy_ipc.send_event(AppEvent::Shortcut(AppShortcut::BrowserBack));
+                        } else if body == "nav:forward" {
+                            let _ = proxy_ipc
+                                .send_event(AppEvent::Shortcut(AppShortcut::BrowserForward));
                         }
                     })
                     .with_new_window_req_handler(move |popup_url, _features| {
@@ -162,12 +169,9 @@ impl BrowserManager {
                         NewWindowResponse::Deny
                     })
                     .with_navigation_handler(move |new_url| {
-                        // 広告・解析用 iframe の about:blank / data: 等でメイン URL を上書きしない
+                        // 広告・解析用 iframe の about:blank / data: 等では同期トリガーを送らない
                         if new_url.starts_with("http://") || new_url.starts_with("https://") {
-                            let _ = proxy_nav.send_event(AppEvent::BrowserUrlChanged {
-                                pane_id: id,
-                                url: new_url,
-                            });
+                            let _ = proxy_nav.send_event(AppEvent::BrowserUrlChanged);
                         }
                         true
                     })
@@ -271,6 +275,10 @@ impl BrowserManager {
                         pane_id: id,
                         is_playing: body == "audio:1",
                     });
+                } else if body == "nav:back" {
+                    let _ = proxy_ipc.send_event(AppEvent::Shortcut(AppShortcut::BrowserBack));
+                } else if body == "nav:forward" {
+                    let _ = proxy_ipc.send_event(AppEvent::Shortcut(AppShortcut::BrowserForward));
                 }
             })
             .with_new_window_req_handler(move |popup_url, _features| {
@@ -284,10 +292,7 @@ impl BrowserManager {
             })
             .with_navigation_handler(move |new_url| {
                 if new_url.starts_with("http://") || new_url.starts_with("https://") {
-                    let _ = proxy_nav.send_event(AppEvent::BrowserUrlChanged {
-                        pane_id: id,
-                        url: new_url,
-                    });
+                    let _ = proxy_nav.send_event(AppEvent::BrowserUrlChanged);
                 }
                 true
             })

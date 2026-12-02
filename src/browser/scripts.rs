@@ -223,6 +223,51 @@ pub(super) const IN_TAB_FULLSCREEN_JS: &str = r#"
     }, true);
   }
 
+  // Cmd+← / Cmd+→ による戻る／進む（テキスト入力欄編集中やページ側が処理済みの場合は行頭・行末移動等を優先）
+  function deepActiveElement(root) {
+    let el = root && root.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el;
+  }
+
+  function isEditableElement(el) {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const tag = cur.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const t = (cur.type || 'text').toLowerCase();
+        return !(
+          t === 'button' ||
+          t === 'submit' ||
+          t === 'reset' ||
+          t === 'checkbox' ||
+          t === 'radio' ||
+          t === 'file'
+        );
+      }
+      if (cur.isContentEditable) return true;
+      cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+    }
+    return false;
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.isComposing) return;
+    if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const active = deepActiveElement(document);
+    if (isEditableElement(e.target) || (active && active !== e.target && isEditableElement(active))) {
+      return;
+    }
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      e.preventDefault();
+      window.ipc.postMessage(e.key === 'ArrowLeft' ? 'nav:back' : 'nav:forward');
+    }
+  }, false);
+
   // X (x.com / twitter.com) のプロモーション広告投稿をまるごと非表示にする
   const host = (location.hostname || '').toLowerCase();
   if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com')) {
