@@ -441,55 +441,376 @@ impl Renderer {
                 self.push_rect(rects, Rect::new(x + w - bw, y, bw, h), color);
             }
 
-            '\u{2500}' => self.push_rect(rects, Rect::new(x, cy, w, thin), color),
-            '\u{2501}' => {
-                self.push_rect(rects, Rect::new(x, y + (h - thick) * 0.5, w, thick), color);
+            '\u{2504}' | '\u{2505}' | '\u{2508}' | '\u{2509}' | '\u{254C}' | '\u{254D}' => {
+                let (count, stroke) = match ch {
+                    '\u{2504}' => (3usize, thin),
+                    '\u{2505}' => (3usize, thick),
+                    '\u{2508}' => (4usize, thin),
+                    '\u{2509}' => (4usize, thick),
+                    '\u{254C}' => (2usize, thin),
+                    _ => (2usize, thick),
+                };
+                let step = w / count as f32;
+                let seg = (step * 0.6).max(1.0);
+                let py = y + (h - stroke) * 0.5;
+                for i in 0..count {
+                    let px = x + step * i as f32;
+                    self.push_rect(rects, Rect::new(px, py, seg.min(x + w - px), stroke), color);
+                }
             }
-            '\u{2502}' => self.push_rect(rects, Rect::new(cx, y, thin, h), color),
-            '\u{2503}' => {
-                self.push_rect(rects, Rect::new(x + (w - thick) * 0.5, y, thick, h), color);
+            '\u{2506}' | '\u{2507}' | '\u{250A}' | '\u{250B}' | '\u{254E}' | '\u{254F}' => {
+                let (count, stroke) = match ch {
+                    '\u{2506}' => (3usize, thin),
+                    '\u{2507}' => (3usize, thick),
+                    '\u{250A}' => (4usize, thin),
+                    '\u{250B}' => (4usize, thick),
+                    '\u{254E}' => (2usize, thin),
+                    _ => (2usize, thick),
+                };
+                let step = h / count as f32;
+                let seg = (step * 0.6).max(1.0);
+                let px = x + (w - stroke) * 0.5;
+                for i in 0..count {
+                    let py = y + step * i as f32;
+                    self.push_rect(rects, Rect::new(px, py, stroke, seg.min(y + h - py)), color);
+                }
             }
 
-            '\u{250C}' | '\u{256D}' => {
-                self.push_rect(rects, Rect::new(cx, cy, x + w - cx, thin), color);
-                self.push_rect(rects, Rect::new(cx, cy, thin, y + h - cy), color);
+            _ => {
+                if let Some((left, right, up, down)) = box_drawing_arms(ch) {
+                    self.push_box_drawing_arms(
+                        rects, x, y, w, h, thin, thick, cx, cy, left, right, up, down, color,
+                    );
+                }
             }
-            '\u{2510}' | '\u{256E}' => {
-                self.push_rect(rects, Rect::new(x, cy, cx + thin - x, thin), color);
-                self.push_rect(rects, Rect::new(cx, cy, thin, y + h - cy), color);
-            }
-            '\u{2514}' | '\u{2570}' => {
-                self.push_rect(rects, Rect::new(cx, y, thin, cy + thin - y), color);
-                self.push_rect(rects, Rect::new(cx, cy, x + w - cx, thin), color);
-            }
-            '\u{2518}' | '\u{256F}' => {
-                self.push_rect(rects, Rect::new(cx, y, thin, cy + thin - y), color);
-                self.push_rect(rects, Rect::new(x, cy, cx + thin - x, thin), color);
-            }
-
-            '\u{251C}' => {
-                self.push_rect(rects, Rect::new(cx, y, thin, h), color);
-                self.push_rect(rects, Rect::new(cx, cy, x + w - cx, thin), color);
-            }
-            '\u{2524}' => {
-                self.push_rect(rects, Rect::new(cx, y, thin, h), color);
-                self.push_rect(rects, Rect::new(x, cy, cx + thin - x, thin), color);
-            }
-            '\u{252C}' => {
-                self.push_rect(rects, Rect::new(x, cy, w, thin), color);
-                self.push_rect(rects, Rect::new(cx, cy, thin, y + h - cy), color);
-            }
-            '\u{2534}' => {
-                self.push_rect(rects, Rect::new(x, cy, w, thin), color);
-                self.push_rect(rects, Rect::new(cx, y, thin, cy + thin - y), color);
-            }
-            '\u{253C}' => {
-                self.push_rect(rects, Rect::new(x, cy, w, thin), color);
-                self.push_rect(rects, Rect::new(cx, y, thin, h), color);
-            }
-            _ => {}
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_box_drawing_arms(
+        &self,
+        rects: &mut Vec<RectInstance>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        thin: f32,
+        thick: f32,
+        cx: f32,
+        cy: f32,
+        left: BoxLine,
+        right: BoxLine,
+        up: BoxLine,
+        down: BoxLine,
+        color: [f32; 4],
+    ) {
+        use BoxLine::{Double, Heavy, Light, None as NoLine};
+
+        let dx = thin.min((w - thin) * 0.5).max(0.0);
+        let dy = thin.min((h - thin) * 0.5).max(0.0);
+        let x_l = cx - dx;
+        let x_r = cx + dx;
+        let y_t = cy - dy;
+        let y_b = cy + dy;
+
+        let v_w = if up == Heavy || down == Heavy {
+            thick
+        } else {
+            thin
+        };
+        let v_x = x + (w - v_w) * 0.5;
+        let h_h = if left == Heavy || right == Heavy {
+            thick
+        } else {
+            thin
+        };
+        let h_y = y + (h - h_h) * 0.5;
+
+        let push_h = |rects: &mut Vec<RectInstance>, x0: f32, x1: f32, yy: f32, hh: f32| {
+            if x1 > x0 {
+                self.push_rect(rects, Rect::new(x0, yy, x1 - x0, hh), color);
+            }
+        };
+        let push_v = |rects: &mut Vec<RectInstance>, xx: f32, ww: f32, y0: f32, y1: f32| {
+            if y1 > y0 {
+                self.push_rect(rects, Rect::new(xx, y0, ww, y1 - y0), color);
+            }
+        };
+
+        // 左腕
+        match left {
+            NoLine => {}
+            Light | Heavy => {
+                let hh = if left == Heavy { thick } else { thin };
+                let yy = y + (h - hh) * 0.5;
+                let end = if (up == Double || down == Double) && right == NoLine {
+                    x_l + thin
+                } else {
+                    v_x + v_w
+                };
+                push_h(rects, x, end, yy, hh);
+            }
+            Double => {
+                let end_t = if up == Double {
+                    x_l + thin
+                } else if down == Double && right == NoLine {
+                    x_r + thin
+                } else if right == Double {
+                    cx + thin * 0.5
+                } else {
+                    v_x + v_w
+                };
+                let end_b = if down == Double {
+                    x_l + thin
+                } else if up == Double && right == NoLine {
+                    x_r + thin
+                } else if right == Double {
+                    cx + thin * 0.5
+                } else {
+                    v_x + v_w
+                };
+                push_h(rects, x, end_t, y_t, thin);
+                push_h(rects, x, end_b, y_b, thin);
+            }
+        }
+
+        // 右腕
+        match right {
+            NoLine => {}
+            Light | Heavy => {
+                let hh = if right == Heavy { thick } else { thin };
+                let yy = y + (h - hh) * 0.5;
+                let start = if (up == Double || down == Double) && left == NoLine {
+                    x_r
+                } else {
+                    v_x
+                };
+                push_h(rects, start, x + w, yy, hh);
+            }
+            Double => {
+                let start_t = if up == Double {
+                    x_r
+                } else if down == Double && left == NoLine {
+                    x_l
+                } else if left == Double {
+                    cx
+                } else {
+                    v_x
+                };
+                let start_b = if down == Double {
+                    x_r
+                } else if up == Double && left == NoLine {
+                    x_l
+                } else if left == Double {
+                    cx
+                } else {
+                    v_x
+                };
+                push_h(rects, start_t, x + w, y_t, thin);
+                push_h(rects, start_b, x + w, y_b, thin);
+            }
+        }
+
+        // 上腕
+        match up {
+            NoLine => {}
+            Light | Heavy => {
+                let ww = if up == Heavy { thick } else { thin };
+                let xx = x + (w - ww) * 0.5;
+                let end = if (left == Double || right == Double) && down == NoLine {
+                    y_t + thin
+                } else {
+                    h_y + h_h
+                };
+                push_v(rects, xx, ww, y, end);
+            }
+            Double => {
+                let end_l = if left == Double {
+                    y_t + thin
+                } else if right == Double && down == NoLine {
+                    y_b + thin
+                } else if down == Double {
+                    cy + thin * 0.5
+                } else {
+                    h_y + h_h
+                };
+                let end_r = if right == Double {
+                    y_t + thin
+                } else if left == Double && down == NoLine {
+                    y_b + thin
+                } else if down == Double {
+                    cy + thin * 0.5
+                } else {
+                    h_y + h_h
+                };
+                push_v(rects, x_l, thin, y, end_l);
+                push_v(rects, x_r, thin, y, end_r);
+            }
+        }
+
+        // 下腕
+        match down {
+            NoLine => {}
+            Light | Heavy => {
+                let ww = if down == Heavy { thick } else { thin };
+                let xx = x + (w - ww) * 0.5;
+                let start = if (left == Double || right == Double) && up == NoLine {
+                    y_b
+                } else {
+                    h_y
+                };
+                push_v(rects, xx, ww, start, y + h);
+            }
+            Double => {
+                let start_l = if left == Double {
+                    y_b
+                } else if right == Double && up == NoLine {
+                    y_t
+                } else if up == Double {
+                    cy
+                } else {
+                    h_y
+                };
+                let start_r = if right == Double {
+                    y_b
+                } else if left == Double && up == NoLine {
+                    y_t
+                } else if up == Double {
+                    cy
+                } else {
+                    h_y
+                };
+                push_v(rects, x_l, thin, start_l, y + h);
+                push_v(rects, x_r, thin, start_r, y + h);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoxLine {
+    None,
+    Light,
+    Heavy,
+    Double,
+}
+
+/// Unicode Box Drawing（直交罫線）を `(left, right, up, down)` の線種へ変換する
+fn box_drawing_arms(ch: char) -> Option<(BoxLine, BoxLine, BoxLine, BoxLine)> {
+    use BoxLine::{Double as D, Heavy as H, Light as L, None as N};
+    let arms = match ch {
+        '\u{2500}' => (L, L, N, N),
+        '\u{2501}' => (H, H, N, N),
+        '\u{2502}' => (N, N, L, L),
+        '\u{2503}' => (N, N, H, H),
+        '\u{250C}' | '\u{256D}' => (N, L, N, L),
+        '\u{250D}' => (N, H, N, L),
+        '\u{250E}' => (N, L, N, H),
+        '\u{250F}' => (N, H, N, H),
+        '\u{2510}' | '\u{256E}' => (L, N, N, L),
+        '\u{2511}' => (H, N, N, L),
+        '\u{2512}' => (L, N, N, H),
+        '\u{2513}' => (H, N, N, H),
+        '\u{2514}' | '\u{2570}' => (N, L, L, N),
+        '\u{2515}' => (N, H, L, N),
+        '\u{2516}' => (N, L, H, N),
+        '\u{2517}' => (N, H, H, N),
+        '\u{2518}' | '\u{256F}' => (L, N, L, N),
+        '\u{2519}' => (H, N, L, N),
+        '\u{251A}' => (L, N, H, N),
+        '\u{251B}' => (H, N, H, N),
+        '\u{251C}' => (N, L, L, L),
+        '\u{251D}' => (N, H, L, L),
+        '\u{251E}' => (N, L, H, L),
+        '\u{251F}' => (N, L, L, H),
+        '\u{2520}' => (N, L, H, H),
+        '\u{2521}' => (N, H, H, L),
+        '\u{2522}' => (N, H, L, H),
+        '\u{2523}' => (N, H, H, H),
+        '\u{2524}' => (L, N, L, L),
+        '\u{2525}' => (H, N, L, L),
+        '\u{2526}' => (L, N, H, L),
+        '\u{2527}' => (L, N, L, H),
+        '\u{2528}' => (L, N, H, H),
+        '\u{2529}' => (H, N, H, L),
+        '\u{252A}' => (H, N, L, H),
+        '\u{252B}' => (H, N, H, H),
+        '\u{252C}' => (L, L, N, L),
+        '\u{252D}' => (H, L, N, L),
+        '\u{252E}' => (L, H, N, L),
+        '\u{252F}' => (H, H, N, L),
+        '\u{2530}' => (L, L, N, H),
+        '\u{2531}' => (H, L, N, H),
+        '\u{2532}' => (L, H, N, H),
+        '\u{2533}' => (H, H, N, H),
+        '\u{2534}' => (L, L, L, N),
+        '\u{2535}' => (H, L, L, N),
+        '\u{2536}' => (L, H, L, N),
+        '\u{2537}' => (H, H, L, N),
+        '\u{2538}' => (L, L, H, N),
+        '\u{2539}' => (H, L, H, N),
+        '\u{253A}' => (L, H, H, N),
+        '\u{253B}' => (H, H, H, N),
+        '\u{253C}' => (L, L, L, L),
+        '\u{253D}' => (H, L, L, L),
+        '\u{253E}' => (L, H, L, L),
+        '\u{253F}' => (H, H, L, L),
+        '\u{2540}' => (L, L, H, L),
+        '\u{2541}' => (L, L, L, H),
+        '\u{2542}' => (L, L, H, H),
+        '\u{2543}' => (H, L, H, L),
+        '\u{2544}' => (L, H, H, L),
+        '\u{2545}' => (H, L, L, H),
+        '\u{2546}' => (L, H, L, H),
+        '\u{2547}' => (H, H, H, L),
+        '\u{2548}' => (H, H, L, H),
+        '\u{2549}' => (H, L, H, H),
+        '\u{254A}' => (L, H, H, H),
+        '\u{254B}' => (H, H, H, H),
+        '\u{2550}' => (D, D, N, N),
+        '\u{2551}' => (N, N, D, D),
+        '\u{2552}' => (N, D, N, L),
+        '\u{2553}' => (N, L, N, D),
+        '\u{2554}' => (N, D, N, D),
+        '\u{2555}' => (D, N, N, L),
+        '\u{2556}' => (L, N, N, D),
+        '\u{2557}' => (D, N, N, D),
+        '\u{2558}' => (N, D, L, N),
+        '\u{2559}' => (N, L, D, N),
+        '\u{255A}' => (N, D, D, N),
+        '\u{255B}' => (D, N, L, N),
+        '\u{255C}' => (L, N, D, N),
+        '\u{255D}' => (D, N, D, N),
+        '\u{255E}' => (N, D, L, L),
+        '\u{255F}' => (N, L, D, D),
+        '\u{2560}' => (N, D, D, D),
+        '\u{2561}' => (D, N, L, L),
+        '\u{2562}' => (L, N, D, D),
+        '\u{2563}' => (D, N, D, D),
+        '\u{2564}' => (D, D, N, L),
+        '\u{2565}' => (L, L, N, D),
+        '\u{2566}' => (D, D, N, D),
+        '\u{2567}' => (D, D, L, N),
+        '\u{2568}' => (L, L, D, N),
+        '\u{2569}' => (D, D, D, N),
+        '\u{256A}' => (D, D, L, L),
+        '\u{256B}' => (L, L, D, D),
+        '\u{256C}' => (D, D, D, D),
+        '\u{2574}' => (L, N, N, N),
+        '\u{2575}' => (N, N, L, N),
+        '\u{2576}' => (N, L, N, N),
+        '\u{2577}' => (N, N, N, L),
+        '\u{2578}' => (H, N, N, N),
+        '\u{2579}' => (N, N, H, N),
+        '\u{257A}' => (N, H, N, N),
+        '\u{257B}' => (N, N, N, H),
+        '\u{257C}' => (L, H, N, N),
+        '\u{257D}' => (N, N, L, H),
+        '\u{257E}' => (H, L, N, N),
+        '\u{257F}' => (N, N, H, L),
+        _ => return None,
+    };
+    Some(arms)
 }
 
 pub(super) fn shorten_home_path(path: &std::path::Path) -> String {
@@ -611,4 +932,74 @@ pub(super) fn measure_mono_cell(
         .unwrap_or(font_size * 0.6);
 
     (measured_w.max(4.0), line_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BoxLine, box_drawing_arms};
+    use crate::terminal_pane::is_custom_box_or_block;
+
+    #[test]
+    fn test_box_drawing_coverage_and_double_lines() {
+        let dashed = [
+            '\u{2504}', '\u{2505}', '\u{2506}', '\u{2507}', '\u{2508}', '\u{2509}', '\u{250A}',
+            '\u{250B}', '\u{254C}', '\u{254D}', '\u{254E}', '\u{254F}',
+        ];
+        for cp in 0x2500u32..=0x257Fu32 {
+            let ch = char::from_u32(cp).unwrap();
+            if matches!(ch, '\u{2571}' | '\u{2572}' | '\u{2573}') {
+                assert!(
+                    !is_custom_box_or_block(ch),
+                    "diagonal {ch:?} should fall back to text"
+                );
+                continue;
+            }
+            assert!(
+                is_custom_box_or_block(ch),
+                "U+{cp:04X} ({ch}) must be custom-rendered"
+            );
+            if !dashed.contains(&ch) {
+                assert!(
+                    box_drawing_arms(ch).is_some(),
+                    "U+{cp:04X} ({ch}) must have box_drawing_arms entry"
+                );
+            }
+        }
+        assert_eq!(
+            box_drawing_arms('═'),
+            Some((
+                BoxLine::Double,
+                BoxLine::Double,
+                BoxLine::None,
+                BoxLine::None
+            ))
+        );
+        assert_eq!(
+            box_drawing_arms('╞'),
+            Some((
+                BoxLine::None,
+                BoxLine::Double,
+                BoxLine::Light,
+                BoxLine::Light
+            ))
+        );
+        assert_eq!(
+            box_drawing_arms('╪'),
+            Some((
+                BoxLine::Double,
+                BoxLine::Double,
+                BoxLine::Light,
+                BoxLine::Light
+            ))
+        );
+        assert_eq!(
+            box_drawing_arms('╡'),
+            Some((
+                BoxLine::Double,
+                BoxLine::None,
+                BoxLine::Light,
+                BoxLine::Light
+            ))
+        );
+    }
 }
