@@ -148,7 +148,7 @@ impl BrowserManager {
                     .with_user_agent(BROWSER_USER_AGENT)
                     .with_bounds(wry_rect)
                     .with_devtools(true)
-                    .with_back_forward_navigation_gestures(true)
+                    .with_back_forward_navigation_gestures(false)
                     .with_accept_first_mouse(true)
                     .with_initialization_script(IN_TAB_FULLSCREEN_JS)
                     .with_ipc_handler(move |req| {
@@ -213,7 +213,7 @@ impl BrowserManager {
                             let wk = webview.webview();
                             unsafe {
                                 wk.setAllowsMagnification(true);
-                                wk.setAllowsBackForwardNavigationGestures(true);
+                                wk.setAllowsBackForwardNavigationGestures(false);
                             }
                         }
                         self.views.insert(
@@ -272,7 +272,7 @@ impl BrowserManager {
             .with_bounds(wry_rect)
             .with_visible(false)
             .with_devtools(true)
-            .with_back_forward_navigation_gestures(true)
+            .with_back_forward_navigation_gestures(false)
             .with_accept_first_mouse(true)
             .with_initialization_script(IN_TAB_FULLSCREEN_JS)
             .with_ipc_handler(move |req| {
@@ -338,7 +338,7 @@ impl BrowserManager {
                     let wk = webview.webview();
                     unsafe {
                         wk.setAllowsMagnification(true);
-                        wk.setAllowsBackForwardNavigationGestures(true);
+                        wk.setAllowsBackForwardNavigationGestures(false);
                     }
                 }
                 self.views.insert(
@@ -461,6 +461,35 @@ impl BrowserManager {
             managed.zoom_level = next;
         }
         Some(managed.zoom_level)
+    }
+
+    /// 2本指スワイプの予備動作インジケータ（画面左右端の矢印ピル）を更新する
+    pub fn set_swipe_preview(&self, pane_id: PaneId, dir: i8, progress: f32, ready: bool) {
+        let Some(managed) = self.views.get(&pane_id) else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        if dir != 0 {
+            use wry::WebViewExtMacOS;
+            let wk = managed.webview.webview();
+            let can_nav = unsafe {
+                if dir < 0 {
+                    wk.canGoBack()
+                } else {
+                    wk.canGoForward()
+                }
+            };
+            if !can_nav {
+                let _ = managed.webview.evaluate_script(
+                    "window.__tentSwipePreview&&window.__tentSwipePreview(0,0,false)",
+                );
+                return;
+            }
+        }
+        let js = format!(
+            "window.__tentSwipePreview&&window.__tentSwipePreview({dir},{progress:.3},{ready})"
+        );
+        let _ = managed.webview.evaluate_script(&js);
     }
 
     pub fn focus_webview(&self, pane_id: PaneId) {
