@@ -249,6 +249,13 @@ impl TentApp {
                                 self.browsers.reload(b.id);
                             }
                         }
+                        StatusBarHit::ScrollDiag => {
+                            if let Some(b) =
+                                self.workspace.as_ref().and_then(Workspace::focused_browser)
+                            {
+                                self.browsers.capture_scroll_diag(b.id);
+                            }
+                        }
                         StatusBarHit::UrlBar => {
                             self.start_url_bar_edit();
                         }
@@ -859,6 +866,9 @@ impl TentApp {
                     daemon_version_mismatch: self.daemon_version_mismatch,
                     daemon_upgrade_confirm: self
                         .daemon_upgrade_confirm_until
+                        .is_some_and(|d| Instant::now() < d),
+                    scroll_diag_saved: self
+                        .scroll_diag_saved_until
                         .is_some_and(|d| Instant::now() < d),
                     version_copied: self
                         .version_copied_until

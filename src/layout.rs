@@ -73,6 +73,7 @@ pub enum StatusBarHit {
     Back,
     Forward,
     Reload,
+    ScrollDiag,
     UrlBar,
     OpenExternal,
     ToggleBrowser,
@@ -92,6 +93,7 @@ pub struct StatusBarControls {
     pub back_rect: Rect,
     pub forward_rect: Rect,
     pub reload_rect: Rect,
+    pub scroll_diag_rect: Rect,
     pub url_bar_rect: Rect,
     pub clock_rect: Rect,
     pub version_rect: Rect,
@@ -365,7 +367,10 @@ impl AppLayout {
         let forward_rect = Rect::new(x, btn_y, nav_w, btn_h);
         x += nav_w + gap;
         let reload_rect = Rect::new(x, btn_y, nav_w, btn_h);
-        x += nav_w + gap * 1.5;
+        x += nav_w + gap;
+        let diag_w = 34.0 * scale;
+        let scroll_diag_rect = Rect::new(x, btn_y, diag_w, btn_h);
+        x += diag_w + gap * 1.5;
 
         let url_w = (text_right_limit - x).max(20.0);
         let url_bar_rect = Rect::new(x, btn_y, url_w, btn_h);
@@ -374,6 +379,7 @@ impl AppLayout {
             back_rect,
             forward_rect,
             reload_rect,
+            scroll_diag_rect,
             url_bar_rect,
             clock_rect,
             version_rect,
@@ -445,6 +451,9 @@ impl AppLayout {
             }
             if c.reload_rect.contains(px, py) {
                 return Some(StatusBarHit::Reload);
+            }
+            if c.scroll_diag_rect.contains(px, py) {
+                return Some(StatusBarHit::ScrollDiag);
             }
             if c.url_bar_rect.contains(px, py) {
                 return Some(StatusBarHit::UrlBar);

@@ -317,7 +317,12 @@ impl Renderer {
         } else {
             "Upgrade"
         };
-        let btn_specs: [(usize, Rect, &str, bool); 10] = [
+        let scroll_diag_label = if overlays.scroll_diag_saved {
+            "OK"
+        } else {
+            "Log"
+        };
+        let btn_specs: [(usize, Rect, &str, bool); 11] = [
             (0, sb_ctrl.back_rect, "<", is_browser_bar),
             (1, sb_ctrl.forward_rect, ">", is_browser_bar),
             (2, sb_ctrl.reload_rect, "R", is_browser_bar),
@@ -333,6 +338,12 @@ impl Renderer {
             ),
             (8, sb_ctrl.feedback_ok_rect, "○", show_feedback),
             (9, sb_ctrl.feedback_ng_rect, "×", show_feedback),
+            (
+                10,
+                sb_ctrl.scroll_diag_rect,
+                scroll_diag_label,
+                is_browser_bar,
+            ),
         ];
         for (idx, rect, label, visible) in btn_specs {
             if !visible || rect.w <= 1.0 {
@@ -364,6 +375,12 @@ impl Renderer {
                         Color::rgb(0xff, 0xd4, 0x94),
                     )
                 }
+            } else if idx == 10 && overlays.scroll_diag_saved {
+                (
+                    [0.10, 0.26, 0.16, 1.0],
+                    [0.30, 0.80, 0.45, 1.0],
+                    Color::rgb(0x98, 0xf2, 0xb2),
+                )
             } else if idx == 4 && is_slot_browser_mode {
                 (
                     [0.16, 0.30, 0.38, 1.0],
@@ -578,7 +595,7 @@ pub(super) fn push_status_bar_text_areas<'a>(
     mem_buffer: &'a Buffer,
     mem_label: &str,
     url_bar_buffer: &'a Buffer,
-    status_btn_buffers: &'a [Buffer; 10],
+    status_btn_buffers: &'a [Buffer; 11],
     layout: &AppLayout,
     scale_factor: f32,
     sb_ctrl: &StatusBarControls,
@@ -686,7 +703,7 @@ pub(super) fn push_status_bar_text_areas<'a>(
         });
     }
 
-    let btn_text_specs: [(usize, Rect, bool); 10] = [
+    let btn_text_specs: [(usize, Rect, bool); 11] = [
         (0, sb_ctrl.back_rect, is_browser_bar),
         (1, sb_ctrl.forward_rect, is_browser_bar),
         (2, sb_ctrl.reload_rect, is_browser_bar),
@@ -697,6 +714,7 @@ pub(super) fn push_status_bar_text_areas<'a>(
         (7, sb_ctrl.upgrade_daemon_rect, show_daemon_upgrade),
         (8, sb_ctrl.feedback_ok_rect, show_feedback),
         (9, sb_ctrl.feedback_ng_rect, show_feedback),
+        (10, sb_ctrl.scroll_diag_rect, is_browser_bar),
     ];
     for (idx, rect, visible) in btn_text_specs {
         if !visible || rect.w <= 1.0 {
