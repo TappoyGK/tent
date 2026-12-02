@@ -126,6 +126,13 @@ impl BrowserManager {
                 }
                 if !managed.visible {
                     let _ = managed.webview.set_visible(true);
+                    #[cfg(target_os = "macos")]
+                    {
+                        use wry::WebViewExtMacOS;
+                        let wk = managed.webview.webview();
+                        wk.setNeedsLayout(true);
+                        wk.layoutSubtreeIfNeeded();
+                    }
                     managed.visible = true;
                     cursor_rects_dirty = true;
                 }
