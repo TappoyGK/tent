@@ -553,17 +553,16 @@ impl TentApp {
                             self.save_state();
                         }
                     } else {
-                        let slot_changed = self
-                            .workspace
-                            .as_ref()
-                            .is_some_and(|ws| ws.active_slot != drag.source_slot);
                         if let Some(ws) = self.workspace.as_mut() {
-                            ws.select_slot(drag.source_slot);
+                            if ws.active_slot == drag.source_slot {
+                                ws.toggle_active_slot_browser();
+                            } else {
+                                ws.select_slot(drag.source_slot);
+                            }
                             self.selection = None;
                         }
-                        if slot_changed {
-                            self.close_search();
-                        }
+                        self.scroll_accum_px = 0.0;
+                        self.close_search();
                         self.sync_browsers();
                         self.save_state();
                     }
