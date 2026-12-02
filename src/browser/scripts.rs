@@ -324,31 +324,71 @@ pub(super) const IN_TAB_FULLSCREEN_JS: &str = r#"
       return false;
     }
 
-    function hideXAds() {
-      ensureAdStyle();
-      // MutationObserver のマイクロタスク内で即座に判定・隠蔽することで、1フレーム目のチラ見えを防ぐ
-      const articles = document.querySelectorAll('article[data-testid="tweet"]');
-      for (let i = 0; i < articles.length; i++) {
-        const art = articles[i];
-        if (isPromotedArticle(art)) {
-          if (!art.classList.contains('__tent-x-ad-hidden')) {
-            art.classList.add('__tent-x-ad-hidden');
-            const videos = art.querySelectorAll('video');
-            for (let j = 0; j < videos.length; j++) {
-              try { videos[j].pause(); } catch (_) {}
-            }
+    const TWEET_SELECTOR = 'article[data-testid="tweet"]';
+
+    function checkArticle(art) {
+      if (!art || art.nodeType !== 1) return;
+      if (isPromotedArticle(art)) {
+        if (!art.classList.contains('__tent-x-ad-hidden')) {
+          art.classList.add('__tent-x-ad-hidden');
+          const videos = art.querySelectorAll('video');
+          for (let j = 0; j < videos.length; j++) {
+            try { videos[j].pause(); } catch (_) {}
           }
-        } else if (art.classList.contains('__tent-x-ad-hidden')) {
-          art.classList.remove('__tent-x-ad-hidden');
         }
+      } else if (art.classList.contains('__tent-x-ad-hidden')) {
+        art.classList.remove('__tent-x-ad-hidden');
       }
     }
 
+    function hideXAdsAll() {
+      ensureAdStyle();
+      const articles = document.querySelectorAll(TWEET_SELECTOR);
+      for (let i = 0; i < articles.length; i++) {
+        checkArticle(articles[i]);
+      }
+    }
+
+    // MutationObserver で毎回全記事を走査せず、追加・変更された記事のみ差分判定して
+    // 仮想スクロール中のメインスレッド負荷（スクロール慣性低下の要因）を抑える
+    function handleMutations(mutations) {
+      let dirty = null;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        const target = m.target;
+        if (target && target.nodeType === 1 && target.closest) {
+          const ancestor = target.closest(TWEET_SELECTOR);
+          if (ancestor) {
+            if (!dirty) dirty = new Set();
+            dirty.add(ancestor);
+          }
+        }
+        const added = m.addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          const node = added[j];
+          if (!node || node.nodeType !== 1) continue;
+          if (node.matches && node.matches(TWEET_SELECTOR)) {
+            if (!dirty) dirty = new Set();
+            dirty.add(node);
+          } else if (node.querySelectorAll) {
+            const nested = node.querySelectorAll(TWEET_SELECTOR);
+            if (nested.length > 0) {
+              if (!dirty) dirty = new Set();
+              for (let k = 0; k < nested.length; k++) dirty.add(nested[k]);
+            }
+          }
+        }
+      }
+      if (!dirty) return;
+      ensureAdStyle();
+      dirty.forEach(checkArticle);
+    }
+
     const startObserver = () => {
-      hideXAds();
+      hideXAdsAll();
       const root = document.body || document.documentElement;
       if (!root) return;
-      new MutationObserver(hideXAds).observe(root, { childList: true, subtree: true });
+      new MutationObserver(handleMutations).observe(root, { childList: true, subtree: true });
     };
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', startObserver, { once: true });
