@@ -101,6 +101,170 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
             return event_ptr.as_ptr();
         }
 
+        if ev_type == NSEventType::ScrollWheel || ev_type == NSEventType::Swipe {
+            use objc2_app_kit::NSEventPhase;
+            use std::cell::Cell;
+            use std::time::{Duration, Instant};
+            const SWIPE_THRESHOLD: f64 = 85.0;
+            const SWIPE_COOLDOWN: Duration = Duration::from_millis(400);
+            thread_local! {
+                // 0: 未判定, 1: 横スワイプにロック, 2: 縦スクロールにロック
+                static SWIPE_LOCK: Cell<u8> = const { Cell::new(0) };
+                static SWIPE_DX: Cell<f64> = const { Cell::new(0.0) };
+                static SWIPE_DY: Cell<f64> = const { Cell::new(0.0) };
+                static SWALLOW_MOMENTUM_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+                // ScrollWheel と Swipe で共有し、1 回のスワイプでの二重発火を防ぐ
+                static LAST_SWIPE_NAV_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+            }
+
+            let hit_is_terminal = MainThreadMarker::new()
+                .and_then(|mtm| event.window(mtm))
+                .and_then(|win| {
+                    let content = win.contentView()?;
+                    let loc = event.locationInWindow();
+                    let hit = content.hitTest(loc)?;
+                    let obj: &NSObject = &hit;
+                    Some(is_native_terminal_view(&win, obj))
+                })
+                .unwrap_or(true);
+
+            if ev_type == NSEventType::Swipe {
+                if !hit_is_terminal {
+                    let dx = event.deltaX();
+                    let now = Instant::now();
+                    let in_cooldown = LAST_SWIPE_NAV_AT
+                        .with(Cell::get)
+                        .is_some_and(|t| now.duration_since(t) < SWIPE_COOLDOWN);
+                    if !in_cooldown && dx > 0.0 {
+                        LAST_SWIPE_NAV_AT.with(|c| c.set(Some(now)));
+                        let _ = proxy.send_event(AppEvent::Shortcut(AppShortcut::BrowserBack));
+                        return std::ptr::null_mut();
+                    } else if !in_cooldown && dx < 0.0 {
+                        LAST_SWIPE_NAV_AT.with(|c| c.set(Some(now)));
+                        let _ = proxy.send_event(AppEvent::Shortcut(AppShortcut::BrowserForward));
+                        return std::ptr::null_mut();
+                    }
+                }
+                return event_ptr.as_ptr();
+            }
+
+            if event.hasPreciseScrollingDeltas() {
+                let phase = event.phase();
+                let mom = event.momentumPhase();
+
+                // スワイプ中にカーソルが WebView 外へ出た場合でも必ず状態をリセットして残留を防ぐ
+                if phase == NSEventPhase::Ended || phase == NSEventPhase::Cancelled {
+                    let lock = SWIPE_LOCK.with(Cell::get);
+                    let dx = SWIPE_DX.with(Cell::get);
+                    SWIPE_LOCK.with(|c| c.set(0));
+                    SWIPE_DX.with(|c| c.set(0.0));
+                    SWIPE_DY.with(|c| c.set(0.0));
+                    if lock == 1 {
+                        SWALLOW_MOMENTUM_UNTIL
+                            .with(|c| c.set(Some(Instant::now() + Duration::from_millis(180))));
+                        let _ = proxy.send_event(AppEvent::BrowserSwipePreview {
+                            dir: 0,
+                            progress: 0.0,
+                            ready: false,
+                        });
+                        if !hit_is_terminal
+                            && phase == NSEventPhase::Ended
+                            && dx.abs() >= SWIPE_THRESHOLD
+                        {
+                            let now = Instant::now();
+                            let in_cooldown = LAST_SWIPE_NAV_AT
+                                .with(Cell::get)
+                                .is_some_and(|t| now.duration_since(t) < SWIPE_COOLDOWN);
+                            if !in_cooldown {
+                                LAST_SWIPE_NAV_AT.with(|c| c.set(Some(now)));
+                                let shortcut = if dx > 0.0 {
+                                    AppShortcut::BrowserBack
+                                } else {
+                                    AppShortcut::BrowserForward
+                                };
+                                let _ = proxy.send_event(AppEvent::Shortcut(shortcut));
+                            }
+                        }
+                        return std::ptr::null_mut();
+                    }
+                    return event_ptr.as_ptr();
+                }
+
+                if !hit_is_terminal {
+                    // 横スワイプ直後の純粋な横慣性のみ短時間吸収し、縦成分が少しでもあれば即解除して素通し
+                    if mom != NSEventPhase::empty() {
+                        let active = SWALLOW_MOMENTUM_UNTIL
+                            .with(Cell::get)
+                            .is_some_and(|until| Instant::now() < until);
+                        if active {
+                            if mom == NSEventPhase::Ended || mom == NSEventPhase::Cancelled {
+                                SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
+                            }
+                            if event.scrollingDeltaY().abs() < 1.0
+                                && event.scrollingDeltaX().abs() > 0.0
+                            {
+                                return std::ptr::null_mut();
+                            }
+                            SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
+                        } else {
+                            SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
+                        }
+                        return event_ptr.as_ptr();
+                    }
+
+                    if phase == NSEventPhase::Began || phase == NSEventPhase::MayBegin {
+                        SWIPE_LOCK.with(|c| c.set(0));
+                        SWIPE_DX.with(|c| c.set(0.0));
+                        SWIPE_DY.with(|c| c.set(0.0));
+                        SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
+                    } else if phase == NSEventPhase::Changed {
+                        let mut lock = SWIPE_LOCK.with(Cell::get);
+                        // すでに縦スクロールと確定しているジェスチャーは一切触らずそのまま通す
+                        if lock == 2 {
+                            return event_ptr.as_ptr();
+                        }
+                        let dx = SWIPE_DX.with(|c| {
+                            let v = c.get() + event.scrollingDeltaX();
+                            c.set(v);
+                            v
+                        });
+                        let dy = SWIPE_DY.with(|c| {
+                            let v = c.get() + event.scrollingDeltaY();
+                            c.set(v);
+                            v
+                        });
+                        if lock == 0 {
+                            if dy.abs() >= 2.0 && (dy.abs() >= 8.0 || dy.abs() >= dx.abs() * 0.35) {
+                                // 縦スクロールを最優先でロック（以降、横スワイプ判定しない）
+                                lock = 2;
+                                SWIPE_LOCK.with(|c| c.set(2));
+                            } else if dx.abs() >= 28.0
+                                && dy.abs() < 8.0
+                                && dx.abs() > dy.abs() * 4.0
+                            {
+                                // ほぼ真横にしっかり動かしたときだけ横スワイプへ移行
+                                lock = 1;
+                                SWIPE_LOCK.with(|c| c.set(1));
+                            }
+                        }
+                        if lock == 1 {
+                            let dir: i8 = if dx > 0.0 { -1 } else { 1 };
+                            let progress = (dx.abs() / SWIPE_THRESHOLD).clamp(0.0, 1.0) as f32;
+                            let ready = dx.abs() >= SWIPE_THRESHOLD;
+                            let _ = proxy.send_event(AppEvent::BrowserSwipePreview {
+                                dir,
+                                progress,
+                                ready,
+                            });
+                            // 横スワイプ中は WebView への横スクロールを完全に止める
+                            return std::ptr::null_mut();
+                        }
+                    }
+                }
+            }
+            return event_ptr.as_ptr();
+        }
+
         if ev_type == NSEventType::KeyDown {
             let flags = event.modifierFlags();
             let has_cmd = flags.contains(NSEventModifierFlags::Command);
@@ -164,7 +328,11 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
 
     // アプリ終了まで常駐させる
     unsafe {
-        let mask = NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::MouseMoved;
+        let mask = NSEventMask::KeyDown
+            | NSEventMask::LeftMouseDown
+            | NSEventMask::MouseMoved
+            | NSEventMask::ScrollWheel
+            | NSEventMask::Swipe;
         let _monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
         std::mem::forget(_monitor);
         std::mem::forget(block);

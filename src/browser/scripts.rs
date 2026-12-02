@@ -223,6 +223,76 @@ pub(super) const IN_TAB_FULLSCREEN_JS: &str = r#"
     }, true);
   }
 
+  // 2本指スワイプの戻る／進む予備動作インジケータ（画面左右端から矢印ピルがせり出す）
+  let swipeEl = null;
+  function ensureSwipePill() {
+    if (swipeEl && swipeEl.isConnected) return swipeEl;
+    const el = document.createElement('div');
+    el.id = '__tent-swipe-pill';
+    el.style.cssText = [
+      'position:fixed',
+      'top:50%',
+      'width:44px',
+      'height:44px',
+      'margin-top:-22px',
+      'border-radius:22px',
+      'display:flex',
+      'align-items:center',
+      'justify-content:center',
+      'font:700 20px/1 -apple-system,BlinkMacSystemFont,sans-serif',
+      'pointer-events:none',
+      'z-index:2147483647',
+      'box-shadow:0 4px 16px rgba(0,0,0,0.45)',
+      'backdrop-filter:blur(8px)',
+      '-webkit-backdrop-filter:blur(8px)',
+      'opacity:0',
+      'will-change:transform,opacity',
+    ].join(';');
+    (document.body || document.documentElement).appendChild(el);
+    swipeEl = el;
+    return el;
+  }
+
+  window.__tentSwipePreview = function(dir, progress, ready) {
+    const el = ensureSwipePill();
+    if (!dir || progress <= 0.001) {
+      el.style.transition = 'transform 160ms ease-out, opacity 160ms ease-out';
+      el.style.opacity = '0';
+      if (el.dataset.dir === '-1') {
+        el.style.transform = 'translate3d(-56px,0,0) scale(0.85)';
+      } else {
+        el.style.transform = 'translate3d(56px,0,0) scale(0.85)';
+      }
+      return;
+    }
+    el.dataset.dir = String(dir);
+    el.style.transition = 'background-color 90ms ease, border-color 90ms ease, color 90ms ease';
+    const p = Math.max(0, Math.min(1, progress));
+    const scale = ready ? 1.12 : (0.85 + 0.15 * p);
+    const offset = -48 + 70 * p;
+    if (dir < 0) {
+      el.style.left = '0px';
+      el.style.right = 'auto';
+      el.textContent = '←';
+      el.style.transform = `translate3d(${offset.toFixed(1)}px,0,0) scale(${scale.toFixed(3)})`;
+    } else {
+      el.style.left = 'auto';
+      el.style.right = '0px';
+      el.textContent = '→';
+      el.style.transform = `translate3d(${(-offset).toFixed(1)}px,0,0) scale(${scale.toFixed(3)})`;
+    }
+    el.style.opacity = String(Math.min(1, 0.25 + 0.75 * p));
+    if (ready) {
+      el.style.backgroundColor = 'rgba(52, 152, 240, 0.94)';
+      el.style.border = '1.5px solid rgba(130, 210, 255, 0.95)';
+      el.style.color = '#ffffff';
+    } else {
+      el.style.backgroundColor = 'rgba(22, 26, 36, 0.86)';
+      el.style.border = '1.5px solid rgba(140, 160, 195, 0.45)';
+      el.style.color = '#d8dee9';
+    }
+  };
+
   // Cmd+← / Cmd+→ による戻る／進む（テキスト入力欄編集中やページ側が処理済みの場合は行頭・行末移動等を優先）
   function deepActiveElement(root) {
     let el = root && root.activeElement;
