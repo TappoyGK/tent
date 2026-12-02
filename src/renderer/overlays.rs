@@ -97,6 +97,7 @@ pub struct RenderOverlays<'a> {
     pub show_help: bool,
     pub daemon_version_mismatch: bool,
     pub daemon_upgrade_confirm: bool,
+    pub scroll_diag_saved: bool,
     pub version_copied: bool,
     pub timer: TimerOverlay,
     pub memory: &'a MemoryOverlay,
