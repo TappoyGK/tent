@@ -59,6 +59,7 @@ impl Workspace {
             self.active_slot = index;
             self.ensure_slot_started(index);
             self.slots[index].clear_attention();
+            self.resize_active_slot();
         }
     }
 
@@ -82,6 +83,7 @@ impl Workspace {
             SlotViewMode::Browser => {
                 self.slots[idx].view_mode = SlotViewMode::Panes;
                 self.ensure_slot_started(idx);
+                self.resize_active_slot();
                 None
             }
         }
@@ -475,6 +477,14 @@ impl Workspace {
         if slot.view_mode == SlotViewMode::Panes {
             slot.resize_to_area(area, gap, cw, ch);
         }
+    }
+
+    /// 描画直前の実レイアウト領域とアクティブスロット内の展開中ペイン寸法の整合を保証する。
+    /// 寸法が一致していれば各ペインの `resize` が即座に return するためオーバーヘッドはほぼゼロ。
+    pub fn sync_active_slot_size(&mut self, main_area: Rect, pane_gap: f32) {
+        self.main_area = main_area;
+        self.pane_gap = pane_gap;
+        self.resize_active_slot();
     }
 
     /// フォーカス中ペインに最も近い該当軸の分割境界をキーボード操作で調整する
