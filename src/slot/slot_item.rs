@@ -266,12 +266,6 @@ impl Slot {
         self.minimized_panes.contains(&id)
     }
 
-    /// 現在フォーカス中のペインが最小化（オートハイド一時展開中）か
-    pub fn is_focused_pane_minimized(&self) -> bool {
-        self.active_focused_pane()
-            .is_some_and(|id| self.minimized_panes.contains(&id))
-    }
-
     /// ペインが現在折りたたまれたバーとして表示されているか（最小化ONかつ非フォーカス）
     pub fn is_pane_collapsed(&self, id: PaneId) -> bool {
         self.minimized_panes.contains(&id) && self.active_focused_pane() != Some(id)
