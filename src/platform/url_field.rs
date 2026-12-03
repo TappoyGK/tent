@@ -185,6 +185,72 @@ impl SuggestionState {
     }
 }
 
+/// URL 文字列の末尾セグメント（例: `.../issues/123` の `123`）の UTF-16 `(location, length)` を返す。
+/// 末尾の連続 `/` は無視し、直前の区切り文字（`/` `?` `#` `&` `=`）の後ろを選択対象とする。
+/// 全体と同一または空の場合は `None` を返す。
+pub(crate) fn url_tail_segment_utf16_range(url: &str) -> Option<(usize, usize)> {
+    let trimmed = url.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let start_byte = trimmed
+        .rfind(['/', '?', '#', '&', '='])
+        .map_or(0, |idx| idx + 1);
+    let end_byte = trimmed.len();
+    if start_byte >= end_byte || (start_byte == 0 && end_byte == url.len()) {
+        return None;
+    }
+    let loc = url[..start_byte].encode_utf16().count();
+    let len = url[start_byte..end_byte].encode_utf16().count();
+    (len > 0).then_some((loc, len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_tail_segment_utf16_range;
+
+    fn slice_utf16(s: &str, range: (usize, usize)) -> String {
+        let u16s: Vec<u16> = s.encode_utf16().collect();
+        String::from_utf16(&u16s[range.0..range.0 + range.1]).unwrap()
+    }
+
+    #[test]
+    fn test_url_tail_segment_utf16_range() {
+        let u1 = "https://github.com/TappoyGK/tent/issues/123";
+        assert_eq!(
+            slice_utf16(u1, url_tail_segment_utf16_range(u1).unwrap()),
+            "123"
+        );
+
+        let u2 = "https://github.com/TappoyGK/tent/issues/123/";
+        assert_eq!(
+            slice_utf16(u2, url_tail_segment_utf16_range(u2).unwrap()),
+            "123"
+        );
+
+        let u3 = "https://example.com/search?q=rust";
+        assert_eq!(
+            slice_utf16(u3, url_tail_segment_utf16_range(u3).unwrap()),
+            "rust"
+        );
+
+        let u4 = "https://github.com/TappoyGK/tent/issues/123#comment-5";
+        assert_eq!(
+            slice_utf16(u4, url_tail_segment_utf16_range(u4).unwrap()),
+            "comment-5"
+        );
+
+        let u5 = "https://example.com/日本語/123";
+        assert_eq!(
+            slice_utf16(u5, url_tail_segment_utf16_range(u5).unwrap()),
+            "123"
+        );
+
+        assert_eq!(url_tail_segment_utf16_range("hello"), None);
+        assert_eq!(url_tail_segment_utf16_range(""), None);
+    }
+}
+
 fn apply_url_and_move_caret_to_end(control: &NSControl, text_view: &NSTextView, url: &str) {
     let ns_url = NSString::from_str(url);
     control.setStringValue(&ns_url);
@@ -417,6 +483,37 @@ impl NativeUrlField {
             }
         }
         let _ = &self.delegate;
+    }
+
+    /// URL バー編集中に Cmd+L が押された際、末尾セグメント選択 ⇔ 全体選択をトグルする
+    pub(crate) fn toggle_tail_or_all_selection(&self, ns_window: &NSWindow) {
+        if self.field.isHidden() {
+            return;
+        }
+        let text = self.field.stringValue().to_string();
+        let total_len = text.encode_utf16().count();
+        unsafe {
+            let mut editor: *mut AnyObject = msg_send![&*self.field, currentEditor];
+            if editor.is_null() {
+                editor = msg_send![ns_window, fieldEditor: Bool::NO, forObject: &*self.field];
+            }
+            if editor.is_null() {
+                return;
+            }
+            let cur: NSRange = msg_send![editor, selectedRange];
+            let next = match url_tail_segment_utf16_range(&text) {
+                Some((loc, len)) if cur.location != loc || cur.length != len => NSRange {
+                    location: loc,
+                    length: len,
+                },
+                _ => NSRange {
+                    location: 0,
+                    length: total_len,
+                },
+            };
+            let _: () = msg_send![editor, setSelectedRange: next];
+            let _: () = msg_send![editor, scrollRangeToVisible: next];
+        }
     }
 
     pub(crate) fn set_suggestions(&self, root_view: &NSView, items: &[(String, String)]) {

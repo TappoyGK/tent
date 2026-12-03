@@ -866,6 +866,10 @@ impl NativeWindow {
             .reposition(&self.root_view, phys_rect, self.scale_factor());
     }
 
+    pub fn toggle_url_bar_selection(&self) {
+        self.url_field.toggle_tail_or_all_selection(&self.ns_window);
+    }
+
     pub fn hide_url_bar(&self) {
         self.url_field.hide();
     }

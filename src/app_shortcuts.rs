@@ -543,7 +543,11 @@ impl TentApp {
                 self.request_redraw_now();
             }
             AppShortcut::FocusUrlBar => {
-                if self
+                if self.url_bar_edit.is_some() {
+                    if let Some(window) = &self.window {
+                        window.toggle_url_bar_selection();
+                    }
+                } else if self
                     .workspace
                     .as_ref()
                     .and_then(Workspace::focused_browser)
