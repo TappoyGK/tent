@@ -185,19 +185,18 @@ impl SuggestionState {
     }
 }
 
-/// URL 文字列の末尾セグメント（例: `.../issues/123` の `123`）の UTF-16 `(location, length)` を返す。
-/// 末尾の連続 `/` は無視し、直前の区切り文字（`/` `?` `#` `&` `=`）の後ろを選択対象とする。
-/// 全体と同一または空の場合は `None` を返す。
+/// URL 文字列の最後の `/` より後ろ（例: `.../pull/75?panel=mergeStatus` の `75?panel=mergeStatus`）の
+/// UTF-16 `(location, length)` を返す。
+/// 末尾が `/` で終わる場合はその直前の `/` より後ろ（末尾 `/` を含む）を選択対象とする。
+/// `/` が無い場合や全体と同一の場合は `None` を返す。
 pub(crate) fn url_tail_segment_utf16_range(url: &str) -> Option<(usize, usize)> {
     let trimmed = url.trim_end_matches('/');
     if trimmed.is_empty() {
         return None;
     }
-    let start_byte = trimmed
-        .rfind(['/', '?', '#', '&', '='])
-        .map_or(0, |idx| idx + 1);
-    let end_byte = trimmed.len();
-    if start_byte >= end_byte || (start_byte == 0 && end_byte == url.len()) {
+    let start_byte = trimmed.rfind('/')? + 1;
+    let end_byte = url.len();
+    if start_byte >= end_byte || start_byte == 0 {
         return None;
     }
     let loc = url[..start_byte].encode_utf16().count();
@@ -225,19 +224,19 @@ mod tests {
         let u2 = "https://github.com/TappoyGK/tent/issues/123/";
         assert_eq!(
             slice_utf16(u2, url_tail_segment_utf16_range(u2).unwrap()),
-            "123"
+            "123/"
         );
 
-        let u3 = "https://example.com/search?q=rust";
+        let u3 = "https://github.com/TappoyGK/tent/pull/75?panel=mergeStatus";
         assert_eq!(
             slice_utf16(u3, url_tail_segment_utf16_range(u3).unwrap()),
-            "rust"
+            "75?panel=mergeStatus"
         );
 
         let u4 = "https://github.com/TappoyGK/tent/issues/123#comment-5";
         assert_eq!(
             slice_utf16(u4, url_tail_segment_utf16_range(u4).unwrap()),
-            "comment-5"
+            "123#comment-5"
         );
 
         let u5 = "https://example.com/日本語/123";
