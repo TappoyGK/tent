@@ -123,12 +123,9 @@ impl TentApp {
                 {
                     let needs_focus = self.workspace.as_ref().is_some_and(|ws| {
                         let slot = ws.active_slot_ref();
-                        // 最小化ペインを一時展開中はマウス移動だけでフォーカスを奪って閉じない
-                        !slot.is_focused_pane_minimized()
-                            && ws.pane_at(px, py).is_some_and(|(pid, _)| {
-                                !slot.is_pane_collapsed(pid)
-                                    && slot.active_focused_pane() != Some(pid)
-                            })
+                        ws.pane_at(px, py).is_some_and(|(pid, _)| {
+                            !slot.is_pane_collapsed(pid) && slot.active_focused_pane() != Some(pid)
+                        })
                     });
                     if needs_focus {
                         if let Some(ws) = self.workspace.as_mut() {
