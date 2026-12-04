@@ -157,7 +157,6 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                 static SWIPE_LOCK: Cell<u8> = const { Cell::new(0) };
                 static SWIPE_DX: Cell<f64> = const { Cell::new(0.0) };
                 static SWIPE_DY: Cell<f64> = const { Cell::new(0.0) };
-                static SWALLOW_MOMENTUM_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
                 // ScrollWheel と Swipe で共有し、1 回のスワイプでの二重発火を防ぐ
                 static LAST_SWIPE_NAV_AT: Cell<Option<Instant>> = const { Cell::new(None) };
             }
@@ -204,15 +203,12 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                         DIAG_MOMENTUM_EVENTS.fetch_add(1, Ordering::Relaxed);
                     }
                     DIAG_LAST_SWIPE_LOCK.store(SWIPE_LOCK.with(Cell::get), Ordering::Relaxed);
-                    DIAG_SWALLOW_ACTIVE.store(
-                        SWALLOW_MOMENTUM_UNTIL
-                            .with(Cell::get)
-                            .is_some_and(|until| Instant::now() < until),
-                        Ordering::Relaxed,
-                    );
+                    DIAG_SWALLOW_ACTIVE.store(false, Ordering::Relaxed);
                 }
 
-                // スワイプ中にカーソルが WebView 外へ出た場合でも必ず状態をリセットして残留を防ぐ
+                // スワイプ中にカーソルが WebView 外へ出た場合でも必ず状態をリセットして残留を防ぐ。
+                // WebKit の NSEventPhase 状態機械（Began→Changed→Ended）を壊さないよう、
+                // ScrollWheel イベント自体は握りつぶさず常にそのまま WKWebView へ渡す。
                 if phase == NSEventPhase::Ended || phase == NSEventPhase::Cancelled {
                     let lock = SWIPE_LOCK.with(Cell::get);
                     let dx = SWIPE_DX.with(Cell::get);
@@ -220,8 +216,6 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                     SWIPE_DX.with(|c| c.set(0.0));
                     SWIPE_DY.with(|c| c.set(0.0));
                     if lock == 1 {
-                        SWALLOW_MOMENTUM_UNTIL
-                            .with(|c| c.set(Some(Instant::now() + Duration::from_millis(180))));
                         let _ = proxy.send_event(AppEvent::BrowserSwipePreview {
                             dir: 0,
                             progress: 0.0,
@@ -245,31 +239,13 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                                 let _ = proxy.send_event(AppEvent::Shortcut(shortcut));
                             }
                         }
-                        return std::ptr::null_mut();
                     }
                     return event_ptr.as_ptr();
                 }
 
                 if !hit_is_terminal {
-                    // 横スワイプ直後の純粋な横慣性のみ短時間吸収し、縦成分が少しでもあれば即解除して素通し
+                    // 慣性フェーズは一切加工・吸収せずそのまま WKWebView へ渡す
                     if mom != NSEventPhase::empty() {
-                        let active = SWALLOW_MOMENTUM_UNTIL
-                            .with(Cell::get)
-                            .is_some_and(|until| Instant::now() < until);
-                        if active {
-                            if mom == NSEventPhase::Ended || mom == NSEventPhase::Cancelled {
-                                SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
-                            }
-                            if event.scrollingDeltaY().abs() < 1.0
-                                && event.scrollingDeltaX().abs() > 0.0
-                            {
-                                DIAG_SWALLOWED_EVENTS.fetch_add(1, Ordering::Relaxed);
-                                return std::ptr::null_mut();
-                            }
-                            SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
-                        } else {
-                            SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
-                        }
                         return event_ptr.as_ptr();
                     }
 
@@ -277,7 +253,6 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                         SWIPE_LOCK.with(|c| c.set(0));
                         SWIPE_DX.with(|c| c.set(0.0));
                         SWIPE_DY.with(|c| c.set(0.0));
-                        SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));
                     } else if phase == NSEventPhase::Changed {
                         let mut lock = SWIPE_LOCK.with(Cell::get);
                         // すでに縦スクロールと確定しているジェスチャーは一切触らずそのまま通す
@@ -317,8 +292,6 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                                 progress,
                                 ready,
                             });
-                            // 横スワイプ中は WebView への横スクロールを完全に止める
-                            return std::ptr::null_mut();
                         }
                     }
                 }
