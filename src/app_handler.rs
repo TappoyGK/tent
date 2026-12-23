@@ -394,7 +394,6 @@ impl ApplicationHandler for TentApp {
                 self.memory_overlay = crate::renderer::MemoryOverlay::from_usage(
                     self_bytes.saturating_add(daemon_bytes),
                     macos::get_descendants_memory_bytes(&roots),
-                    macos::physical_memory_bytes(),
                 );
             }
             if now.duration_since(self.last_battery_poll) >= BATTERY_POLL_INTERVAL {
