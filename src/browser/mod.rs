@@ -12,8 +12,9 @@ use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{NewWindowResponse, PageLoadEvent, Rect as WryRect, WebView, WebViewBuilder};
 
 pub use history::BrowserHistory;
+use macos_monitor::scroll_monitor_stats;
 pub use macos_monitor::{current_macos_modifiers, install_macos_shortcut_monitor};
-use scripts::IN_TAB_FULLSCREEN_JS;
+use scripts::{IN_TAB_FULLSCREEN_JS, SCROLL_DIAG_CAPTURE_JS};
 pub use url::{BrowserPaneMeta, DEFAULT_BROWSER_URL, escape_js_string, normalize_url_input};
 
 use crate::key_map::AppShortcut;
@@ -164,6 +165,11 @@ impl BrowserManager {
                         } else if body == "nav:forward" {
                             let _ = proxy_ipc
                                 .send_event(AppEvent::Shortcut(AppShortcut::BrowserForward));
+                        } else if let Some(payload) = body.strip_prefix("scroll_diag:") {
+                            let _ = proxy_ipc.send_event(AppEvent::BrowserScrollDiag {
+                                pane_id: id,
+                                payload: payload.to_string(),
+                            });
                         }
                     })
                     .with_new_window_req_handler(move |popup_url, _features| {
@@ -286,6 +292,11 @@ impl BrowserManager {
                     let _ = proxy_ipc.send_event(AppEvent::Shortcut(AppShortcut::BrowserBack));
                 } else if body == "nav:forward" {
                     let _ = proxy_ipc.send_event(AppEvent::Shortcut(AppShortcut::BrowserForward));
+                } else if let Some(payload) = body.strip_prefix("scroll_diag:") {
+                    let _ = proxy_ipc.send_event(AppEvent::BrowserScrollDiag {
+                        pane_id: id,
+                        payload: payload.to_string(),
+                    });
                 }
             })
             .with_new_window_req_handler(move |popup_url, _features| {
@@ -492,6 +503,72 @@ impl BrowserManager {
         let _ = managed.webview.evaluate_script(&js);
     }
 
+    /// 指定ブラウザペインからスクロール慣性消失時の診断スナップショットを非同期採取する
+    pub fn capture_scroll_diag(&self, pane_id: PaneId) {
+        if let Some(managed) = self.views.get(&pane_id) {
+            let _ = managed.webview.evaluate_script(SCROLL_DIAG_CAPTURE_JS);
+        }
+    }
+
+    /// 採取したスクロール診断データを `~/.config/tent/scroll_bug_reports.jsonl` へ追記する
+    pub fn append_scroll_bug_report(
+        &self,
+        pane_id: PaneId,
+        page_json: &str,
+    ) -> Result<std::path::PathBuf, String> {
+        use std::io::Write;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let recorded_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mon = scroll_monitor_stats();
+        let (url, bounds, visible, zoom_level) = self
+            .views
+            .get(&pane_id)
+            .map(|m| {
+                (
+                    m.webview.url().unwrap_or_default(),
+                    m.last_bounds,
+                    m.visible,
+                    m.zoom_level,
+                )
+            })
+            .unwrap_or_else(|| (String::new(), (0.0, 0.0, 0.0, 0.0), false, 1.0));
+        let escaped_url = escape_js_string(&url);
+        let safe_page = if page_json.trim_start().starts_with('{') {
+            page_json.trim()
+        } else {
+            "{}"
+        };
+        let line = format!(
+            "{{\"recorded_at\":{recorded_at},\"pane_id\":{pane_id},\"url\":\"{escaped_url}\",\"visible\":{visible},\"zoom_level\":{zoom_level:.2},\"bounds\":[{:.1},{:.1},{:.1},{:.1}],\"monitor\":{{\"scroll_events\":{},\"momentum_events\":{},\"swallowed_events\":{},\"last_swipe_lock\":{},\"last_phase_bits\":{},\"last_momentum_bits\":{},\"swallow_active\":{}}},\"page\":{safe_page}}}\n",
+            bounds.0,
+            bounds.1,
+            bounds.2,
+            bounds.3,
+            mon.scroll_events,
+            mon.momentum_events,
+            mon.swallowed_events,
+            mon.last_swipe_lock,
+            mon.last_phase_bits,
+            mon.last_momentum_bits,
+            mon.swallow_active,
+        );
+        let path = scroll_bug_report_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        file.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
     pub fn focus_webview(&self, pane_id: PaneId) {
         if let Some(managed) = self.views.get(&pane_id) {
             let _ = managed.webview.focus();
@@ -633,6 +710,17 @@ impl BrowserManager {
 
     #[cfg(not(target_os = "macos"))]
     pub fn capture_snapshots(&self, _target_ids: &[PaneId]) {}
+}
+
+fn scroll_bug_report_path() -> std::path::PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        std::path::PathBuf::from(home)
+            .join(".config")
+            .join("tent")
+            .join("scroll_bug_reports.jsonl")
+    } else {
+        std::path::PathBuf::from("/tmp/tent-scroll-bug-reports.jsonl")
+    }
 }
 
 #[cfg(test)]

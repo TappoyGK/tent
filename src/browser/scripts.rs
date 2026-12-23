@@ -293,6 +293,27 @@ pub(super) const IN_TAB_FULLSCREEN_JS: &str = r#"
     }
   };
 
+  // スクロール慣性消失の診断用に wheel イベント到達・preventDefault 状況をパッシブ記録する
+  window.__tentScrollDiag = {
+    wheelTotal: 0,
+    wheelPrevented: 0,
+    lastWheelAt: 0,
+    lastDeltaX: 0,
+    lastDeltaY: 0,
+    lastDeltaMode: 0,
+    lastTargetTag: '',
+  };
+  window.addEventListener('wheel', (e) => {
+    const d = window.__tentScrollDiag;
+    d.wheelTotal += 1;
+    if (e.defaultPrevented) d.wheelPrevented += 1;
+    d.lastWheelAt = Date.now();
+    d.lastDeltaX = Math.round((e.deltaX || 0) * 100) / 100;
+    d.lastDeltaY = Math.round((e.deltaY || 0) * 100) / 100;
+    d.lastDeltaMode = e.deltaMode || 0;
+    d.lastTargetTag = e.target && e.target.tagName ? e.target.tagName : '';
+  }, { passive: true, capture: false });
+
   // Cmd+← / Cmd+→ による戻る／進む（テキスト入力欄編集中やページ側が処理済みの場合は行頭・行末移動等を優先）
   function deepActiveElement(root) {
     let el = root && root.activeElement;
@@ -464,6 +485,113 @@ pub(super) const IN_TAB_FULLSCREEN_JS: &str = r#"
       document.addEventListener('DOMContentLoaded', startObserver, { once: true });
     } else {
       startObserver();
+    }
+  }
+})();
+"#;
+
+/// スクロール慣性消失時のページ内 DOM/CSS/wheel 統計を採取し IPC で Rust 側へ送る診断スクリプト
+pub(super) const SCROLL_DIAG_CAPTURE_JS: &str = r#"
+(() => {
+  try {
+    const pickStyle = (el) => {
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return {
+        overflow: cs.overflow,
+        overflowX: cs.overflowX,
+        overflowY: cs.overflowY,
+        overscrollBehavior: cs.overscrollBehavior,
+        overscrollBehaviorY: cs.overscrollBehaviorY,
+        scrollSnapType: cs.scrollSnapType,
+        position: cs.position,
+        height: cs.height,
+        touchAction: cs.touchAction,
+        pointerEvents: cs.pointerEvents,
+        inlineStyle: (el.getAttribute && el.getAttribute('style')) || '',
+        scrollTop: el.scrollTop || 0,
+        scrollHeight: el.scrollHeight || 0,
+        clientHeight: el.clientHeight || 0,
+      };
+    };
+
+    const describeEl = (el) => {
+      const cs = getComputedStyle(el);
+      const tag = (el.tagName || '').toLowerCase();
+      const id = el.id ? '#' + el.id : '';
+      const testid = el.getAttribute && el.getAttribute('data-testid');
+      const role = el.getAttribute && el.getAttribute('role');
+      return {
+        node: tag + id + (testid ? `[data-testid=${testid}]` : '') + (role ? `[role=${role}]` : ''),
+        overflowY: cs.overflowY,
+        overscrollY: cs.overscrollBehaviorY,
+        snap: cs.scrollSnapType,
+        position: cs.position,
+        scrollTop: Math.round(el.scrollTop || 0),
+        scrollHeight: Math.round(el.scrollHeight || 0),
+        clientHeight: Math.round(el.clientHeight || 0),
+      };
+    };
+
+    const centerChain = [];
+    const seen = new Set();
+    const cx = Math.floor(window.innerWidth * 0.5);
+    const cy = Math.floor(window.innerHeight * 0.5);
+    const hits = document.elementsFromPoint ? document.elementsFromPoint(cx, cy) : [];
+    for (let i = 0; i < hits.length && centerChain.length < 12; i++) {
+      let el = hits[i];
+      while (el && el.nodeType === 1 && centerChain.length < 12) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          const cs = getComputedStyle(el);
+          const interesting =
+            cs.overflowY !== 'visible' ||
+            cs.overscrollBehaviorY !== 'auto' ||
+            cs.scrollSnapType !== 'none' ||
+            cs.position === 'fixed' ||
+            cs.position === 'sticky' ||
+            el.scrollHeight > el.clientHeight + 2;
+          if (interesting) {
+            centerChain.push(describeEl(el));
+          }
+        }
+        el = el.parentElement;
+      }
+    }
+
+    const videos = document.querySelectorAll('video');
+    let playingVideos = 0;
+    for (let i = 0; i < videos.length; i++) {
+      if (!videos[i].paused && !videos[i].ended) playingVideos += 1;
+    }
+
+    const payload = {
+      href: location.href,
+      visibilityState: document.visibilityState,
+      hasFocus: document.hasFocus(),
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      scrollX: Math.round(window.scrollX || 0),
+      scrollY: Math.round(window.scrollY || 0),
+      fullscreen: Boolean(document.fullscreenElement || document.webkitFullscreenElement),
+      domNodeCount: document.getElementsByTagName('*').length,
+      tweetCount: document.querySelectorAll('article[data-testid="tweet"]').length,
+      dialogCount: document.querySelectorAll('[role="dialog"], [aria-modal="true"]').length,
+      videoCount: videos.length,
+      playingVideos,
+      wheelDiag: window.__tentScrollDiag || null,
+      htmlStyle: pickStyle(document.documentElement),
+      bodyStyle: pickStyle(document.body),
+      scrollingElement: document.scrollingElement ? describeEl(document.scrollingElement) : null,
+      centerChain,
+    };
+
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage('scroll_diag:' + JSON.stringify(payload));
+    }
+  } catch (err) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage('scroll_diag:' + JSON.stringify({ error: String(err) }));
     }
   }
 })();

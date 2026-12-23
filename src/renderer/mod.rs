@@ -148,8 +148,8 @@ pub struct Renderer {
     timer_cache_key: String,
     mem_buffer: Buffer,
     mem_cache_key: (String, bool, u32),
-    status_btn_buffers: [Buffer; 10],
-    status_btn_labels: [String; 10],
+    status_btn_buffers: [Buffer; 11],
+    status_btn_labels: [String; 11],
 
     // メインパネル下端フッター（ペイン別最終更新時刻）用バッファ
     footer_buffers: Vec<Buffer>,
@@ -453,7 +453,7 @@ impl Renderer {
         timer_buffer.set_wrap(Wrap::None);
         let mut mem_buffer = Buffer::new(&mut font_system, card_metrics);
         mem_buffer.set_wrap(Wrap::None);
-        let status_btn_buffers: [Buffer; 10] = std::array::from_fn(|_| {
+        let status_btn_buffers: [Buffer; 11] = std::array::from_fn(|_| {
             let mut b = Buffer::new(&mut font_system, card_metrics);
             b.set_wrap(Wrap::None);
             b

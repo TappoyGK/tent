@@ -3,7 +3,52 @@ use std::ptr::NonNull;
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScrollMonitorStats {
+    pub scroll_events: u64,
+    pub momentum_events: u64,
+    pub swallowed_events: u64,
+    pub last_swipe_lock: u8,
+    pub last_phase_bits: u64,
+    pub last_momentum_bits: u64,
+    pub swallow_active: bool,
+}
+
+#[cfg(target_os = "macos")]
+static DIAG_SCROLL_EVENTS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static DIAG_MOMENTUM_EVENTS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static DIAG_SWALLOWED_EVENTS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static DIAG_LAST_SWIPE_LOCK: AtomicU8 = AtomicU8::new(0);
+#[cfg(target_os = "macos")]
+static DIAG_LAST_PHASE_BITS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static DIAG_LAST_MOMENTUM_BITS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static DIAG_SWALLOW_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn scroll_monitor_stats() -> ScrollMonitorStats {
+    #[cfg(target_os = "macos")]
+    {
+        ScrollMonitorStats {
+            scroll_events: DIAG_SCROLL_EVENTS.load(Ordering::Relaxed),
+            momentum_events: DIAG_MOMENTUM_EVENTS.load(Ordering::Relaxed),
+            swallowed_events: DIAG_SWALLOWED_EVENTS.load(Ordering::Relaxed),
+            last_swipe_lock: DIAG_LAST_SWIPE_LOCK.load(Ordering::Relaxed),
+            last_phase_bits: DIAG_LAST_PHASE_BITS.load(Ordering::Relaxed),
+            last_momentum_bits: DIAG_LAST_MOMENTUM_BITS.load(Ordering::Relaxed),
+            swallow_active: DIAG_SWALLOW_ACTIVE.load(Ordering::Relaxed),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ScrollMonitorStats::default()
+    }
+}
 
 #[cfg(target_os = "macos")]
 use crate::key_map::{AppShortcut, FocusDir};
@@ -151,6 +196,21 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
             if event.hasPreciseScrollingDeltas() {
                 let phase = event.phase();
                 let mom = event.momentumPhase();
+                if !hit_is_terminal {
+                    DIAG_SCROLL_EVENTS.fetch_add(1, Ordering::Relaxed);
+                    DIAG_LAST_PHASE_BITS.store(phase.bits() as u64, Ordering::Relaxed);
+                    DIAG_LAST_MOMENTUM_BITS.store(mom.bits() as u64, Ordering::Relaxed);
+                    if mom != NSEventPhase::empty() {
+                        DIAG_MOMENTUM_EVENTS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    DIAG_LAST_SWIPE_LOCK.store(SWIPE_LOCK.with(Cell::get), Ordering::Relaxed);
+                    DIAG_SWALLOW_ACTIVE.store(
+                        SWALLOW_MOMENTUM_UNTIL
+                            .with(Cell::get)
+                            .is_some_and(|until| Instant::now() < until),
+                        Ordering::Relaxed,
+                    );
+                }
 
                 // スワイプ中にカーソルが WebView 外へ出た場合でも必ず状態をリセットして残留を防ぐ
                 if phase == NSEventPhase::Ended || phase == NSEventPhase::Cancelled {
@@ -203,6 +263,7 @@ pub fn install_macos_shortcut_monitor(proxy: AppProxy) {
                             if event.scrollingDeltaY().abs() < 1.0
                                 && event.scrollingDeltaX().abs() > 0.0
                             {
+                                DIAG_SWALLOWED_EVENTS.fetch_add(1, Ordering::Relaxed);
                                 return std::ptr::null_mut();
                             }
                             SWALLOW_MOMENTUM_UNTIL.with(|c| c.set(None));

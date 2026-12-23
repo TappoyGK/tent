@@ -90,6 +90,10 @@ pub enum AppEvent {
         progress: f32,
         ready: bool,
     },
+    BrowserScrollDiag {
+        pane_id: PaneId,
+        payload: String,
+    },
     DragHover {
         px: f32,
         py: f32,

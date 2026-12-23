@@ -265,6 +265,18 @@ impl ApplicationHandler for TentApp {
                     self.browsers.set_swipe_preview(b.id, dir, progress, ready);
                 }
             }
+            AppEvent::BrowserScrollDiag { pane_id, payload } => {
+                match self.browsers.append_scroll_bug_report(pane_id, &payload) {
+                    Ok(_) => {
+                        self.scroll_diag_saved_until =
+                            Some(Instant::now() + Duration::from_secs(2));
+                        self.request_redraw_now();
+                    }
+                    Err(err) => {
+                        eprintln!("TenT: failed to save scroll bug report: {err}");
+                    }
+                }
+            }
             AppEvent::DragHover { px, py } => {
                 if let Some(ws) = self.workspace.as_mut() {
                     let needs_focus = ws

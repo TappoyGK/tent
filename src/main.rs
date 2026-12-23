@@ -105,6 +105,7 @@ pub(crate) struct TentApp {
     pub(crate) restart_requested: bool,
     pub(crate) daemon_version_mismatch: bool,
     pub(crate) daemon_upgrade_confirm_until: Option<Instant>,
+    pub(crate) scroll_diag_saved_until: Option<Instant>,
     pub(crate) version_copied_until: Option<Instant>,
     pub(crate) status_timer: StatusTimerState,
 }
@@ -163,6 +164,7 @@ impl TentApp {
             restart_requested: false,
             daemon_version_mismatch: false,
             daemon_upgrade_confirm_until: None,
+            scroll_diag_saved_until: None,
             version_copied_until: None,
             status_timer: StatusTimerState::default(),
         }
