@@ -51,46 +51,55 @@ pub struct SearchBarOverlay<'a> {
     pub count_label: String,
 }
 
-/// ステータスバーのメモリ使用量バー表示状態
-/// 80% ライン = 1.0 GiB（GPU 込みの実測目安）、100% フルスケール = 1.25 GiB
+/// ステータスバーのメモリ使用量バー表示状態。
+/// 本体分・子プロセス分・1.0 GiB ラインはすべて同じ縮尺で、フルスケールは合計に応じて段階的に広げる。
 #[derive(Clone, Debug, Default)]
 pub struct MemoryOverlay {
-    /// フルスケール（1.25 GiB）に対する使用率（0.0..=1.0）
+    /// TenT 本体＋デーモンのフルスケールに対する割合（0.0..=1.0）
     pub fraction: f32,
-    /// バー全幅に対する子プロセス分の割合。`fraction` の右側に続けて描く（合計は 1.0 以下）
+    /// 子プロセス分の割合。`fraction` の右側に続けて描く（合計は 1.0 以下）
     pub child_fraction: f32,
-    /// TenT 本体＋デーモンが 80% 警告ライン（1.0 GiB）を超過しているか（子プロセス分は含めない）
+    /// 1.0 GiB 基準ラインの位置（0.0..=1.0）
+    pub budget_fraction: f32,
+    /// TenT 本体＋デーモンが基準ラインの 75% 以上に達しているか（子プロセス分は含めない）
+    pub is_near_budget: bool,
+    /// TenT 本体＋デーモンが基準ライン（1.0 GiB）を超過しているか（子プロセス分は含めない）
     pub is_over_budget: bool,
     /// バー中央に表示する現在値ラベル（例: "480M"、子プロセスがあれば "480M+3.2G"）
     pub label: String,
 }
 
 impl MemoryOverlay {
-    /// ターミナル＋デーモン合計（GPU/Metal フットプリント込み）の基準ライン（1.0 GiB = バーの 80%）
+    /// ターミナル＋デーモン合計（GPU/Metal フットプリント込み）の基準ライン（1.0 GiB）
     pub const BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
-    /// バーの 100% フルスケール（1.25 GiB = 1.0 GiB / 0.8）
-    pub const FULL_SCALE_BYTES: u64 = 1280 * 1024 * 1024;
+    /// 最小のフルスケール（1.25 GiB。基準ラインがバーの 80% に来る）
+    pub const MIN_FULL_SCALE_BYTES: u64 = 1280 * 1024 * 1024;
 
-    /// `own_bytes` は TenT 本体＋デーモン、`child_bytes` はペイン内で動く子プロセスの合計。
-    /// 子プロセスは桁が違うため、本体の目盛りは変えず、残り幅全体を搭載メモリ量に見立てて積む。
-    pub fn from_usage(own_bytes: u64, child_bytes: u64, physical_bytes: u64) -> Self {
+    /// 合計が収まるフルスケールを 1.25 → 2 → 4 → 8 → 16 … GiB の段階から選ぶ
+    fn full_scale_bytes(total_bytes: u64) -> u64 {
+        if total_bytes <= Self::MIN_FULL_SCALE_BYTES {
+            return Self::MIN_FULL_SCALE_BYTES;
+        }
+        total_bytes.checked_next_power_of_two().unwrap_or(u64::MAX)
+    }
+
+    /// `own_bytes` は TenT 本体＋デーモン、`child_bytes` はペイン内で動く子プロセスの合計
+    pub fn from_usage(own_bytes: u64, child_bytes: u64) -> Self {
         if own_bytes == 0 {
             return Self::default();
         }
-        let fraction = (own_bytes as f64 / Self::FULL_SCALE_BYTES as f64).clamp(0.0, 1.0) as f32;
-        let child_ratio = if physical_bytes > 0 {
-            (child_bytes as f64 / physical_bytes as f64).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
+        let full_scale = Self::full_scale_bytes(own_bytes.saturating_add(child_bytes)) as f64;
+        let ratio = |bytes: u64| (bytes as f64 / full_scale).clamp(0.0, 1.0) as f32;
         let mut label = crate::macos::format_memory_bytes(own_bytes);
         if child_bytes > 0 {
             label.push('+');
             label.push_str(&crate::macos::format_memory_bytes(child_bytes));
         }
         Self {
-            fraction,
-            child_fraction: (1.0 - fraction) * child_ratio,
+            fraction: ratio(own_bytes),
+            child_fraction: ratio(child_bytes),
+            budget_fraction: ratio(Self::BUDGET_BYTES),
+            is_near_budget: own_bytes >= Self::BUDGET_BYTES / 4 * 3,
             is_over_budget: own_bytes > Self::BUDGET_BYTES,
             label,
         }

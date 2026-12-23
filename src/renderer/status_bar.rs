@@ -232,7 +232,7 @@ impl Renderer {
             }
         }
 
-        // メモリ使用量モニターバー描画（80% = 1.0GiB の目安ライン、超過時は赤で警告。子プロセス分は青紫で右に積む）
+        // メモリ使用量モニターバー描画（本体＋デーモンの右に子プロセス分を青紫で積み、本体側が 1.0GiB を超えたら赤で警告）
         if sb_ctrl.mem_bar_rect.w > 1.0 && !overlays.memory.label.is_empty() {
             let mr = sb_ctrl.mem_bar_rect;
             let over = overlays.memory.is_over_budget;
@@ -253,7 +253,7 @@ impl Renderer {
                 let fill_w = (mr.w * frac).min(mr.w);
                 let fill_color = if over {
                     [0.90, 0.26, 0.24, 0.92]
-                } else if frac >= 0.60 {
+                } else if overlays.memory.is_near_budget {
                     [0.84, 0.60, 0.20, 0.85]
                 } else {
                     [0.22, 0.64, 0.52, 0.80]
@@ -269,9 +269,9 @@ impl Renderer {
                 );
             }
 
-            // 80%（1.0 GiB）しきい値ラインの縦目盛り
+            // 1.0 GiB 基準ラインの縦目盛り（バーと同じ縮尺の位置）
             let tick_w = (1.5 * scale_factor).max(1.0);
-            let tick_x = mr.x + mr.w * 0.80;
+            let tick_x = mr.x + mr.w * overlays.memory.budget_fraction;
             let tick_color = if over {
                 [1.0, 0.82, 0.78, 0.95]
             } else {

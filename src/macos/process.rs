@@ -28,25 +28,6 @@ pub fn get_pid_memory_bytes(pid: i32) -> Option<u64> {
     (bytes > 0).then_some(bytes)
 }
 
-/// 搭載物理メモリ量（バイト）を返す。取得できない場合は 0
-pub fn physical_memory_bytes() -> u64 {
-    static CACHE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(|| {
-        let mut bytes: u64 = 0;
-        let mut size = std::mem::size_of::<u64>();
-        let rc = unsafe {
-            libc::sysctlbyname(
-                c"hw.memsize".as_ptr(),
-                (&raw mut bytes).cast(),
-                &raw mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc == 0 { bytes } else { 0 }
-    })
-}
-
 /// 全プロセスの `(pid, ppid)` 一覧を取得する
 fn list_pid_parents() -> Vec<(i32, i32)> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -355,7 +336,6 @@ mod tests {
         assert!(pids.contains(&grandchild));
         assert!(!pids.contains(&root));
         assert!(bytes > 0);
-        assert!(physical_memory_bytes() > 0);
     }
 
     #[test]

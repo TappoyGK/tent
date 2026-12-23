@@ -19,7 +19,7 @@ pub use file_drop::{handle_perform_drag, notify_drag_hover, register_dragged_typ
 pub use process::detect_ai_tool_from_process;
 pub use process::{
     detect_ai_tool_for_pid, format_memory_bytes, get_descendants_memory_bytes, get_pid_cwd,
-    get_pid_memory_bytes, physical_memory_bytes,
+    get_pid_memory_bytes,
 };
 pub use system_status::{BatteryStatus, WifiStatus, read_battery_status, read_wifi_status};
 

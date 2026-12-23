@@ -723,41 +723,60 @@ mod tests {
         use crate::renderer::MemoryOverlay;
 
         // 0 バイトは空ラベル・非超過
-        let empty = MemoryOverlay::from_usage(0, 0, 0);
+        let empty = MemoryOverlay::from_usage(0, 0);
         assert_eq!(empty.label, "");
         assert!(!empty.is_over_budget);
 
         // 512 MiB = フルスケール(1280 MiB)の 40%・非超過
-        let normal = MemoryOverlay::from_usage(512 * 1024 * 1024, 0, 0);
+        let normal = MemoryOverlay::from_usage(512 * 1024 * 1024, 0);
         assert_eq!(normal.label, "512M");
         assert!(!normal.is_over_budget);
         assert!((normal.fraction - 0.40).abs() < 0.01);
 
         // 1.0 GiB（ちょうど 80% ライン）はまだ赤にならない
-        let at_budget = MemoryOverlay::from_usage(MemoryOverlay::BUDGET_BYTES, 0, 0);
+        let at_budget = MemoryOverlay::from_usage(MemoryOverlay::BUDGET_BYTES, 0);
         assert_eq!(at_budget.label, "1.0G");
         assert!(!at_budget.is_over_budget);
         assert!((at_budget.fraction - 0.80).abs() < 0.01);
 
         // 1.0 GiB 超過で赤警告（is_over_budget == true）
-        let over = MemoryOverlay::from_usage(MemoryOverlay::BUDGET_BYTES + 1, 0, 0);
+        let over = MemoryOverlay::from_usage(MemoryOverlay::BUDGET_BYTES + 1, 0);
         assert!(over.is_over_budget);
 
-        // 1.5 GiB は "1.5G" 表記で fraction は 1.0 にクランプ
-        let huge = MemoryOverlay::from_usage(1536 * 1024 * 1024, 0, 0);
+        // 本体だけで 1.25 GiB を超えたときもフルスケールが 2 GiB へ広がり、振り切れない
+        let huge = MemoryOverlay::from_usage(1536 * 1024 * 1024, 0);
         assert_eq!(huge.label, "1.5G");
         assert!(huge.is_over_budget);
-        assert_eq!(huge.fraction, 1.0);
+        assert!((huge.fraction - 0.75).abs() < 0.001);
 
-        // 子プロセス分は残り幅（60%）に対する搭載メモリ比で積み、本体側の割合・警告には影響しない
-        const GIB: u64 = 1024 * 1024 * 1024;
-        let with_child = MemoryOverlay::from_usage(512 * 1024 * 1024, 9 * GIB, 36 * GIB);
-        assert_eq!(with_child.label, "512M+9.0G");
-        assert!((with_child.fraction - 0.40).abs() < 0.01);
-        assert!((with_child.child_fraction - 0.15).abs() < 0.01);
-        assert!(!with_child.is_over_budget);
-        let child_max = MemoryOverlay::from_usage(512 * 1024 * 1024, 99 * GIB, 36 * GIB);
-        assert!(child_max.fraction + child_max.child_fraction <= 1.0);
+        // 本体・子プロセス・基準ラインは同じ縮尺で、幅の比が使用量の比と一致する
+        const MIB: u64 = 1024 * 1024;
+        const GIB: u64 = 1024 * MIB;
+        let mixed = MemoryOverlay::from_usage(512 * MIB, 2560 * MIB);
+        assert_eq!(mixed.label, "512M+2.5G");
+        assert!((mixed.fraction - 0.125).abs() < 0.001);
+        assert!((mixed.child_fraction - 0.625).abs() < 0.001);
+        assert!((mixed.budget_fraction - 0.25).abs() < 0.001);
+        assert!(!mixed.is_near_budget && !mixed.is_over_budget);
+
+        // フルスケールは合計が収まる段階へ広がり、合計がバーからはみ出さない
+        for (own, child, full) in [
+            (512 * MIB, 0, 1280 * MIB),
+            (512 * MIB, 768 * MIB, 1280 * MIB),
+            (512 * MIB, 769 * MIB, 2 * GIB),
+            (GIB, 3 * GIB, 4 * GIB),
+            (GIB, 3 * GIB + 1, 8 * GIB),
+            (512 * MIB, 13 * GIB, 16 * GIB),
+            (512 * MIB, 40 * GIB, 64 * GIB),
+        ] {
+            let m = MemoryOverlay::from_usage(own, child);
+            assert!((m.budget_fraction - (GIB as f64 / full as f64) as f32).abs() < 1e-6);
+            assert!(m.fraction + m.child_fraction <= 1.0 + 1e-6);
+        }
+
+        // 色の切り替えは縮尺に関係なく本体側の使用量だけで決まる
+        assert!(MemoryOverlay::from_usage(768 * MIB, 13 * GIB).is_near_budget);
+        assert!(MemoryOverlay::from_usage(GIB + 1, 13 * GIB).is_over_budget);
 
         // 自プロセスの物理メモリが macOS で取得できること
         assert!(macos::get_pid_memory_bytes(std::process::id() as i32).is_some());
