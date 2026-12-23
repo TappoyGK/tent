@@ -52,6 +52,23 @@ impl TentApp {
 
                 // 分割ペイン境界線のドラッグリサイズ中（ドラッグ中は PTY へ SIGWINCH を送らず離した時に 1 回だけ送る）
                 if let Some(drag) = self.divider_drag.as_ref() {
+                    #[cfg(target_os = "macos")]
+                    let left_button_released =
+                        (objc2_app_kit::NSEvent::pressedMouseButtons() & 1) == 0;
+                    #[cfg(not(target_os = "macos"))]
+                    let left_button_released = false;
+                    if left_button_released {
+                        // ウィンドウ外やブラウザ上でマウスが離されて mouseUp を取りこぼした場合の安全復帰
+                        self.divider_drag = None;
+                        if let Some(ws) = self.workspace.as_mut() {
+                            ws.resize_active_slot();
+                        }
+                        self.sync_browsers();
+                        self.save_state();
+                        self.update_cursor_icon();
+                        self.request_redraw_now();
+                        return;
+                    }
                     let path = drag.path.clone();
                     let axis = drag.axis;
                     let parent_rect = drag.parent_rect;
@@ -856,6 +873,9 @@ impl TentApp {
                     self.workspace.as_mut(),
                     self.layout.as_ref(),
                 ) {
+                    if self.divider_drag.is_none() {
+                        ws.sync_active_slot_size(layout.main_inner_rect, pane_gap);
+                    }
                     outcome = Some(renderer.render(ws, layout, scale, pane_gap, &overlays));
                 }
                 if let Some(res) = outcome {
