@@ -232,7 +232,7 @@ impl Renderer {
             }
         }
 
-        // メモリ使用量モニターバー描画（80% = 1.0GiB の目安ライン、超過時は赤で警告）
+        // メモリ使用量モニターバー描画（80% = 1.0GiB の目安ライン、超過時は赤で警告。子プロセス分は青紫で右に積む）
         if sb_ctrl.mem_bar_rect.w > 1.0 && !overlays.memory.label.is_empty() {
             let mr = sb_ctrl.mem_bar_rect;
             let over = overlays.memory.is_over_budget;
@@ -259,6 +259,14 @@ impl Renderer {
                     [0.22, 0.64, 0.52, 0.80]
                 };
                 self.push_rect(rects, Rect::new(mr.x, mr.y, fill_w, mr.h), fill_color);
+            }
+            let child_frac = overlays.memory.child_fraction.clamp(0.0, 1.0 - frac);
+            if child_frac > 0.0 {
+                self.push_rect(
+                    rects,
+                    Rect::new(mr.x + mr.w * frac, mr.y, mr.w * child_frac, mr.h),
+                    [0.46, 0.40, 0.90, 0.85],
+                );
             }
 
             // 80%（1.0 GiB）しきい値ラインの縦目盛り
