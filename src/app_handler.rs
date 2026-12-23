@@ -373,14 +373,17 @@ impl ApplicationHandler for TentApp {
             }
             if now.duration_since(self.last_memory_poll) >= MEMORY_POLL_INTERVAL {
                 self.last_memory_poll = now;
-                let self_bytes =
-                    macos::get_pid_memory_bytes(std::process::id() as i32).unwrap_or(0);
+                let self_pid = std::process::id() as i32;
+                let self_bytes = macos::get_pid_memory_bytes(self_pid).unwrap_or(0);
                 let daemon_bytes = self
                     .daemon_pid
                     .and_then(macos::get_pid_memory_bytes)
                     .unwrap_or(0);
-                self.memory_overlay = crate::renderer::MemoryOverlay::from_bytes(
+                let roots: Vec<i32> = std::iter::once(self_pid).chain(self.daemon_pid).collect();
+                self.memory_overlay = crate::renderer::MemoryOverlay::from_usage(
                     self_bytes.saturating_add(daemon_bytes),
+                    macos::get_descendants_memory_bytes(&roots),
+                    macos::physical_memory_bytes(),
                 );
             }
             if now.duration_since(self.last_battery_poll) >= BATTERY_POLL_INTERVAL {
