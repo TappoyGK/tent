@@ -87,6 +87,17 @@ impl TerminalPane {
                 self.last_output_instant = Some(now);
             }
             AiHookState::Waiting => {
+                // Claude Code でサブエージェントが稼働中（画面末尾に `◯ <agent> ... tokens` 表示中）は
+                // Stop / SubagentStop フックが来ても作業中を維持し、黄色の誤報を防ぐ
+                if self.active_ai_tool == Some(AiTool::Claude) && self.has_claude_active_subagent()
+                {
+                    self.ai_hook_state = Some(AiHookState::Working);
+                    self.ai_working_since.get_or_insert(now);
+                    self.is_waiting_input = false;
+                    self.last_output_at = Local::now();
+                    self.last_output_instant = Some(now);
+                    return false;
+                }
                 // あいだに Working / Idle / ユーザー入力（write_input） / スロット確認（clear_attention）を
                 // 挟まずに届いた重複 Waiting（例: PermissionRequest の 6 秒後に来る Notification）を抑止する。
                 // ただし画面検知由来の Waiting はフックの Waiting（Stop 等）を抑止しない。
@@ -656,6 +667,38 @@ fn has_agy_permission_prompt_lines(lines: &[&str]) -> bool {
         .filter(|&i| is_allow[i] || is_deny[i])
         .count();
     options_between <= 10
+}
+
+impl TerminalPane {
+    /// Claude Code の画面末尾に稼働中サブエージェント行（`◯ <agent> ... tokens`）が
+    /// 表示されているかを判定する。
+    pub(super) fn has_claude_active_subagent(&self) -> bool {
+        if self.rows == 0 || self.cols == 0 {
+            return false;
+        }
+        let visible = extract_selection_from_terminal(
+            &self.terminal,
+            self.cols,
+            self.rows,
+            (0, 0),
+            (self.cols.saturating_sub(1), self.rows.saturating_sub(1)),
+        );
+        let non_empty: Vec<&str> = visible
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.is_empty())
+            .collect();
+        has_claude_active_subagent_lines(&non_empty)
+    }
+}
+
+/// アクティブ画面の末尾非空行に Claude Code の稼働中サブエージェント行が含まれるか判定する。
+fn has_claude_active_subagent_lines(non_empty_lines: &[&str]) -> bool {
+    non_empty_lines.iter().rev().take(8).any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("◯ ")
+            && (trimmed.contains("tokens") || trimmed.contains("· ↓") || trimmed.contains("· ↑"))
+    })
 }
 
 /// 画面テキストに `agy` のパーミッション確認プロンプトが含まれているか判定する。

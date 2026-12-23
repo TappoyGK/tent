@@ -625,26 +625,30 @@ impl TerminalPane {
         }
 
         if let Some((title, body)) = last_desktop_notif {
-            if !is_active {
-                self.has_notification = true;
-                self.record_attention_snapshot(
-                    AttentionKind::Notification,
-                    AttentionTrigger::DesktopNotification,
-                    now,
-                );
-            }
-            if !is_active || !window_focused {
-                let notif_title = if title.is_empty() {
-                    format!("TenT [{}] {}", slot_label, self.folder_name)
-                } else {
-                    format!("TenT [{}] {}", slot_label, title)
-                };
-                let notif_body = if body.is_empty() {
-                    self.folder_name.clone()
-                } else {
-                    body
-                };
-                self.try_send_os_notification(notif_title, notif_body);
+            // AI フックで Working 中と把握しているペインに遅延到着した DesktopNotification では
+            // オレンジ点灯・OS 通知を抑止する
+            if self.ai_hook_state != Some(AiHookState::Working) {
+                if !is_active {
+                    self.has_notification = true;
+                    self.record_attention_snapshot(
+                        AttentionKind::Notification,
+                        AttentionTrigger::DesktopNotification,
+                        now,
+                    );
+                }
+                if !is_active || !window_focused {
+                    let notif_title = if title.is_empty() {
+                        format!("TenT [{}] {}", slot_label, self.folder_name)
+                    } else {
+                        format!("TenT [{}] {}", slot_label, title)
+                    };
+                    let notif_body = if body.is_empty() {
+                        self.folder_name.clone()
+                    } else {
+                        body
+                    };
+                    self.try_send_os_notification(notif_title, notif_body);
+                }
             }
         } else if saw_bell && !in_startup_grace && !is_resize_redraw {
             if !is_active {

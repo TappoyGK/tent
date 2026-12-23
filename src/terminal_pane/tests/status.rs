@@ -712,3 +712,57 @@ fn test_agy_permission_prompt_detection_and_recovery() {
     assert!(!pane.update_waiting_state(after_quick, true, true, Some("1")));
     assert_eq!(pane.ai_hook_state, Some(AiHookState::Working));
 }
+
+#[test]
+fn test_claude_subagent_waiting_and_working_desktop_notification_suppression() {
+    let mut pane = TerminalPane::attach_from_replay(
+        ReplayedPane {
+            pane_id: 1,
+            cols: 96,
+            rows: 16,
+            cwd: PathBuf::from("/tmp"),
+            replay_bytes: Vec::new(),
+        },
+        DaemonClient::dummy_for_test(),
+    )
+    .unwrap();
+    pane.created_at = Instant::now() - STARTUP_GRACE_PERIOD - Duration::from_secs(1);
+
+    // 1. Claude が Working 中かつ画面末尾に稼働中サブエージェント行が表示されている場合、
+    //    Waiting フックが届いても黄色へ落とさず Working を維持すること
+    assert!(pane.apply_ai_hook_event(AiHookState::Working, Some(AiTool::Claude), false, true, "1"));
+    pane.feed_pty_bytes(
+        b"\x1b[2J\x1b[H\xe2\x9d\xaf\r\n  \xe2\x8f\xb5\xe2\x8f\xb5 auto mode on \xc2\xb7 /tasks to see subagents \xc2\xb7 esc to interrupt\r\n  \xe2\x8f\xba main\r\n  \xe2\x97\xaf general-purpose  PR106 review   19s \xc2\xb7 \xe2\x86\x93 67.7k tokens\r\n",
+        false,
+        true,
+        "1",
+    );
+    assert!(!pane.apply_ai_hook_event(
+        AiHookState::Waiting,
+        Some(AiTool::Claude),
+        false,
+        true,
+        "1"
+    ));
+    assert_eq!(pane.ai_hook_state, Some(AiHookState::Working));
+    assert!(!pane.is_waiting_input);
+
+    // 2. Working 中に OSC 9 DesktopNotification が届いてもオレンジ点灯を抑止すること
+    pane.feed_pty_bytes(b"\x1b]9;Claude finished\x07", false, true, "1");
+    assert!(!pane.has_notification);
+
+    // 3. サブエージェント行が消えて通常完了画面になれば Waiting フックで黄色になり、
+    //    その後の DesktopNotification も正常に受け付けること
+    pane.feed_pty_bytes(
+        b"\x1b[2J\x1b[H\xe2\x9c\xbb Churned for 1m 10s \xc2\xb7 done 12:00\r\n\xe2\x9d\xaf\r\n  \xe2\x8f\xb5\xe2\x8f\xb5 auto mode on\r\n",
+        false,
+        true,
+        "1",
+    );
+    assert!(pane.apply_ai_hook_event(AiHookState::Waiting, Some(AiTool::Claude), false, true, "1"));
+    assert_eq!(pane.ai_hook_state, Some(AiHookState::Waiting));
+    assert!(pane.is_waiting_input);
+
+    pane.feed_pty_bytes(b"\x1b]9;Claude finished\x07", false, true, "1");
+    assert!(pane.has_notification);
+}
