@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::path::PathBuf;
 
@@ -25,6 +26,86 @@ pub fn get_pid_memory_bytes(pid: i32) -> Option<u64> {
         info.ri_resident_size
     };
     (bytes > 0).then_some(bytes)
+}
+
+/// 搭載物理メモリ量（バイト）を返す。取得できない場合は 0
+pub fn physical_memory_bytes() -> u64 {
+    static CACHE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let mut bytes: u64 = 0;
+        let mut size = std::mem::size_of::<u64>();
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut bytes).cast(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 { bytes } else { 0 }
+    })
+}
+
+/// 全プロセスの `(pid, ppid)` 一覧を取得する
+fn list_pid_parents() -> Vec<(i32, i32)> {
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    // 件数取得から一覧取得までの間に増えたプロセスの分だけ余裕を持たせる
+    let mut pids = vec![0i32; count as usize + 64];
+    let buf_size = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buf_size) };
+    pids.truncate(count.max(0) as usize);
+
+    let info_size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    pids.into_iter()
+        .filter(|&pid| pid > 0)
+        .filter_map(|pid| {
+            let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+            let ret = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDT_SHORTBSDINFO,
+                    0,
+                    info.as_mut_ptr().cast(),
+                    info_size,
+                )
+            };
+            (ret == info_size).then(|| (pid, unsafe { info.assume_init() }.pbsi_ppid as i32))
+        })
+        .collect()
+}
+
+/// `roots` の子孫 PID を重複なく返す（`roots` 自身は、互いに親子関係でも含めない）
+fn descendant_pids(pid_parents: &[(i32, i32)], roots: &[i32]) -> Vec<i32> {
+    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
+    for &(pid, ppid) in pid_parents {
+        children.entry(ppid).or_default().push(pid);
+    }
+    // PID 0（kernel_task）を起点にすると全プロセスが子孫になるため、無効な PID は無視する
+    let mut stack: Vec<i32> = roots.iter().copied().filter(|&pid| pid > 0).collect();
+    let mut seen: HashSet<i32> = stack.iter().copied().collect();
+    let mut out = Vec::new();
+    while let Some(parent) = stack.pop() {
+        for &pid in children.get(&parent).into_iter().flatten() {
+            if seen.insert(pid) {
+                out.push(pid);
+                stack.push(pid);
+            }
+        }
+    }
+    out
+}
+
+/// `roots`（TenT 本体・デーモン）から起動された子孫プロセスの合計メモリ（バイト）を返す。
+/// `roots` 自身と、親が launchd になるプロセス（WebKit の XPC プロセス等）は含まない。
+pub fn get_descendants_memory_bytes(roots: &[i32]) -> u64 {
+    descendant_pids(&list_pid_parents(), roots)
+        .into_iter()
+        .filter_map(get_pid_memory_bytes)
+        .fold(0, u64::saturating_add)
 }
 
 /// バイト数をステータスバー向けの短い表記（例: `185M`, `1.2G`）へ整形する
@@ -226,6 +307,56 @@ pub fn detect_ai_tool_for_pid(pid: i32) -> Option<crate::daemon::AiTool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_descendant_pids_excludes_roots_and_unrelated() {
+        // デーモン(20) が GUI(10) の子で、GUI 側にも子(11)がいる構成
+        let table = [
+            (10, 1),
+            (11, 10),
+            (20, 10),
+            (21, 20),
+            (22, 21),
+            (30, 1),
+            (31, 30),
+        ];
+        let mut got = descendant_pids(&table, &[10, 20]);
+        got.sort_unstable();
+        assert_eq!(got, vec![11, 21, 22]);
+        // 循環した親子情報でも停止する
+        assert_eq!(descendant_pids(&[(2, 3), (3, 2)], &[2]), vec![3]);
+        assert!(descendant_pids(&table, &[]).is_empty());
+        assert!(descendant_pids(&[(1, 0), (10, 1)], &[0]).is_empty());
+    }
+
+    #[test]
+    fn test_descendants_memory_includes_grandchild() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        // sh（子）→ sleep（孫）を起動し、孫まで一覧へ入ることを実プロセスで確認する
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: i32 = line.trim().parse().unwrap();
+        let root = std::process::id() as i32;
+        let pids = descendant_pids(&list_pid_parents(), &[root]);
+        let bytes = get_descendants_memory_bytes(&[root]);
+        unsafe { libc::kill(grandchild, libc::SIGTERM) };
+        let _ = child.wait();
+
+        assert!(pids.contains(&(child.id() as i32)));
+        assert!(pids.contains(&grandchild));
+        assert!(!pids.contains(&root));
+        assert!(bytes > 0);
+        assert!(physical_memory_bytes() > 0);
+    }
 
     #[test]
     fn test_get_current_process_cwd() {
